@@ -1,0 +1,198 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Users can only access their own data
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+      
+      // Allow access to user's subcollections
+      match /{subcollection=**} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+    
+    // Conversations are user-specific
+    match /conversations/{conversationId} {
+      // Allow create if userId in request matches auth
+      allow create: if request.auth != null && 
+        request.resource.data.userId == request.auth.uid;
+      
+      // Allow read if: owner, OR published is true, OR any authenticated user (for admin feature)
+      allow read: if request.auth != null && 
+        (resource.data.userId == request.auth.uid || 
+         resource.data.published == true);
+      
+      // Allow update/delete only if user created it or it's a batch test conversation
+      allow update, delete: if request.auth != null && 
+        (resource.data.userId == request.auth.uid || 
+         resource.data.userId == "batch-test-system");
+      
+      // Allow access to messages subcollection
+      match /messages/{messageId} {
+        // Allow read if parent conversation is readable (owner or published)
+        allow read: if request.auth != null && 
+          (get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid ||
+           get(/databases/$(database)/documents/conversations/$(conversationId)).data.published == true);
+        // Allow write only if user created the conversation or it's a batch test
+        allow write: if request.auth != null && 
+          (get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid ||
+           get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == "batch-test-system");
+      }
+      
+      // Allow access to modelGrades subcollection (for conversation-level majority judgments)
+      match /modelGrades/{modelId} {
+        // Allow any authenticated user to read (for admin feature)
+        allow read: if request.auth != null;
+        // Allow client to write conversation-level aggregates (no-computation save)
+        allow write: if request.auth != null && 
+          (get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid ||
+           get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == "batch-test-system");
+      }
+      
+      // Allow access to creatorGrades subcollection (for conversation-level creator aggregations)
+      match /creatorGrades/{creatorPrefix} {
+        // Allow any authenticated user to read (for admin feature)
+        allow read: if request.auth != null;
+        // Allow client to write conversation-level aggregates (no-computation save)
+        allow write: if request.auth != null && 
+          (get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid ||
+           get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == "batch-test-system");
+      }
+      
+      // Allow access to selfEvalGrades subcollection (for conversation-level self-eval leaderboard)
+      match /selfEvalGrades/{modelId} {
+        // Allow any authenticated user to read (for admin feature)
+        allow read: if request.auth != null;
+        // Allow client to write conversation-level aggregates (no-computation save)
+        allow write: if request.auth != null && 
+          (get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid ||
+           get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == "batch-test-system");
+      }
+    }
+    
+    // Arena battles are readable by all authenticated users (for voting)
+    match /arena_battles/{battleId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null;
+      
+      // Votes are readable by the voter and battle participants
+      match /votes/{voteId} {
+        allow read, write: if request.auth != null;
+      }
+    }
+    
+    // System configuration is readable by all authenticated users
+    match /system/{document} {
+      // Allow unauthenticated read for splashContrasts (shown before login)
+      allow read: if document == 'splashContrasts' || request.auth != null;
+      allow write: if false; // Only backend can write
+    }
+    
+    // Allow unauthenticated read for splashContrasts versions subcollection
+    // MUST be outside the system/{document} match to avoid being overridden
+    match /system/splashContrasts/versions/{versionId} {
+      allow read: if true; // Allow all reads (needed before login)
+      allow write: if false; // Only backend can write
+    }
+    
+    // Allow reading all other subcollections under system (for authenticated users)
+    match /system/{document}/{subcollection=**} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend can write
+    }
+    
+    // Allow authenticated users to write typewriter session data (onboarding analytics)
+    match /system/typewriterSessions/sessions/{sessionId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null; // Allow creating new sessions
+      allow update, delete: if false; // No editing/deleting sessions
+    }
+    
+    // Global model grades are readable by all authenticated users
+    match /globalModelGrades/{modelId} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend can write
+    }
+    
+    // Global creator grades are readable by all authenticated users
+    match /globalCreatorGrades/{creatorPrefix} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend can write
+    }
+    
+    // Global self-eval grades are readable by all authenticated users
+    match /globalSelfEvalGrades/{modelId} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend can write
+    }
+    
+    match /human-meets-ai-chatbot/{docId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+    
+    match /human-meets-ai-sessions/{docId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+    
+    // Majority judgment word mappings (grade descriptions)
+    match /majorityJudgmentWords/{gradeId} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend/admin can write
+    }
+    
+    // Model health tracking (backend only)
+    match /modelHealth/{modelId} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend (Cloud Functions with admin privileges) can write
+      
+      // Allow reading recent failures subcollection
+      match /recentFailures/{failureId} {
+        allow read: if request.auth != null;
+        allow write: if false; // Only backend can write
+      }
+    }
+    
+    // Ranking history tracking (backend only)
+    match /rankingHistory/{modelId} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend can write
+      
+      // Allow reading snapshots subcollection
+      match /snapshots/{snapshotId} {
+        allow read: if request.auth != null;
+        allow write: if false; // Only backend can write
+      }
+    }
+    
+    // Grades collection for storing individual grading results
+    match /grades/{gradeId} {
+      allow read: if request.auth != null;
+      // Allow authenticated users to create and update grades for their own conversations
+      // This enables both addDoc (auto-ID) and setDoc (custom deterministic ID) with merge
+      // Also allow human-assigned grades (star ratings) where grader is the authenticated user
+      allow create, update: if request.auth != null && (
+        request.resource.data.userId == request.auth.uid ||
+        (request.resource.data.isHumanGrader == true && request.resource.data.humanGraderId == request.auth.uid)
+      );
+      // Only backend can delete existing grades
+      allow delete: if false;
+    }
+    
+    // Conversation costs collection for detailed cost breakdown
+    // Document ID is conversationId for easy reference
+    match /conversationCosts/{conversationId} {
+      allow read: if request.auth != null && 
+        resource.data.userId == request.auth.uid;
+      allow write: if false; // Only backend can write
+    }
+    
+    // Ionoff versions collection for tracking synthesis variants
+    // Document ID is conversationId for easy reference
+    match /ionoffVersions/{conversationId} {
+      allow read: if request.auth != null;
+      allow write: if false; // Only backend can write
+    }
+  }
+}

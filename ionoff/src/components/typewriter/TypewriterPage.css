@@ -1,0 +1,571 @@
+@font-face {
+  font-family: 'Special Elite';
+  src: url('../../assets/typewriter/specialelite-webfont.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: fallback;
+}
+
+/* Scoped to typewriter page only - these styles should not affect main page */
+.typewriter-container {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  font-size: 10pt;
+  overflow: visible;
+  background: hsl(0 0% 7%); /* Match page background for uniformity */
+}
+
+.typewriter-splash::before,
+.typewriter-splash::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.typewriter-splash::before {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.28) 1px, transparent 1px),
+    radial-gradient(rgba(255, 255, 255, 0.18) 1px, transparent 1px),
+    radial-gradient(rgba(255, 255, 255, 0.12) 1px, transparent 1px);
+  background-size: 240px 240px, 190px 190px, 320px 320px;
+  background-position: 0 0, 48px 48px, 24px 24px;
+  mix-blend-mode: screen;
+}
+
+.typewriter-splash::after {
+  background: hsl(0 0% 7% / 0.94);
+}
+
+.typewriter-splash--fading {
+  pointer-events: none;
+}
+
+.typewriter-splash--fading::before {
+  animation: splash-static-density 0.9s ease-in forwards;
+}
+
+.typewriter-splash--fading::after {
+  animation: splash-dim 0.9s ease forwards;
+}
+
+.typewriter-splash--fading h1,
+.typewriter-splash--fading .doorway-cta,
+.typewriter-splash--fading .doorway-welcome-logo,
+.typewriter-splash--fading .doorway-ionoff,
+.typewriter-splash--fading .doorway-ionoff-block {
+  animation: splash-text-dim 0.9s ease forwards;
+}
+
+/* Only apply font and global styles when typewriter page is active - scoped via JavaScript class */
+html.typewriter-page-active,
+body.typewriter-page-active {
+  overflow-x: hidden;
+  overflow-y: auto !important; /* Force scrollability */
+  background: hsl(0 0% 7%); /* Match ionoff dark gray ~#121212 */
+  font-family: 'Special Elite', serif;
+  height: auto !important; /* Allow content to expand */
+  min-height: 100vh;
+  width: 100%;
+  font-size: 10pt;
+}
+
+.typewriter-page {
+  width: 100%;
+  min-height: 100vh;
+  position: relative;
+  background: hsl(0 0% 7%); /* Match ionoff dark gray */
+  overflow: visible;
+}
+
+.typewriter-page__content {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  z-index: 1;
+  transition: opacity var(--typewriter-fade-duration, 5000ms) ease-in;
+}
+
+.typewriter-page__content--fading {
+  opacity: 0;
+}
+
+.typewriter-fade-overlay {
+  position: fixed;
+  inset: 0;
+  background: hsl(0 0% 7%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--typewriter-fade-duration, 5000ms) ease-in;
+  z-index: 5000;
+  overflow: hidden;
+  display: flex;
+}
+
+.typewriter-fade-overlay--active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.typewriter-fade-overlay--flash {
+  animation: typewriter-fade-overlay-flash var(--typewriter-flash-duration, 180ms) ease-out;
+}
+
+.typewriter-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5500;
+  opacity: 0;
+  background: rgba(255, 255, 255, 0);
+}
+
+.typewriter-flash--active {
+  animation: typewriter-flash-blink 180ms ease-out;
+}
+
+.typewriter-ripple-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5450;
+  overflow: hidden;
+}
+
+.typewriter-ripple {
+  position: absolute;
+  left: var(--ripple-x, 50%);
+  top: var(--ripple-y, 50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.75);
+  transform: translate(-50%, -50%) scale(0.18);
+  opacity: 0.65;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.typewriter-ripple--pointer {
+  border-color: rgba(255, 255, 255, 0.75);
+}
+
+.typewriter-ripple--keyboard {
+  border-color: rgba(173, 216, 255, 0.75);
+}
+
+.typewriter-ripple--animate {
+  animation: typewriter-ripple-wave 560ms cubic-bezier(0.19, 1, 0.22, 1) forwards;
+}
+
+@keyframes typewriter-fade-overlay-flash {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes typewriter-flash-blink {
+  0% {
+    opacity: 0.85;
+    background: rgba(255, 255, 255, 0.8);
+  }
+  100% {
+    opacity: 0;
+    background: rgba(255, 255, 255, 0);
+  }
+}
+
+@keyframes typewriter-ripple-wave {
+  0% {
+    transform: translate(-50%, -50%) scale(0.2);
+    opacity: 0.65;
+  }
+  70% {
+    opacity: 0.18;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(5.6);
+    opacity: 0;
+  }
+}
+
+.typewriter-fade-overlay__snow {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  display: block;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+
+
+
+.typewriter-container canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+}
+
+#text-canvas {
+  z-index: 20 !important;
+  background-color: transparent;
+  display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+
+#cursor-canvas {
+  z-index: 10;
+  background-color: transparent;
+}
+
+#hammer-canvas,
+.hammer-canvas {
+  pointer-events: none;
+  z-index: 30;
+  background-color: transparent !important;
+  opacity: 1;
+}
+
+#text-input {
+  position: absolute;
+  width: 15.6px;
+  height: 28px;
+  transform: translate(100px, 100px);
+  opacity: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 13.3333px;
+  font-family: Arial, sans-serif;
+  padding: 0;
+  margin: 0;
+}
+
+.typewriter-height-spacer {
+  width: 100%;
+  pointer-events: none;
+}
+
+.typewriter-splash {
+  position: fixed; /* Fixed to prevent scrolling on splash */
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  width: 100%;
+  min-height: 100vh;
+  width: 100vw;
+  font-size: 10pt;
+  overflow: hidden;
+  background: hsl(0 0% 7%); /* Match ionoff dark gray */
+  text-align: center;
+  display: flex;
+  flex-flow: column nowrap;
+  justify-content: flex-start;
+  align-items: center;
+  padding-top: clamp(64px, 12vh, 140px);
+  padding-bottom: 40px;
+  gap: 1.25rem;
+  opacity: 1;
+  cursor: text;
+  z-index: 1000;
+}
+
+.typewriter-splash.hide {
+  animation: fadeOut 0.3s ease-in-out 0s forwards;
+}
+
+.typewriter-splash h1,
+.typewriter-splash .doorway-cta {
+  margin: 0;
+  color: #b0b0b0; /* Softer gray for less harsh contrast */
+}
+
+.typewriter-splash h1 {
+  font-family: 'Special Elite', serif;
+  font-size: clamp(24px, 3.2vw, 45px);
+  letter-spacing: 0.06em;
+  white-space: nowrap; /* Prevent wrapping to keep on one line */
+}
+
+.typewriter-splash .doorway-cta {
+  font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
+  font-size: clamp(16px, 1.6vw, 24px);
+  margin-top: clamp(20px, 3vh, 36px);
+  letter-spacing: 0.12em;
+  text-transform: lowercase;
+  background-image: linear-gradient(
+    90deg,
+    rgba(176, 176, 176, 0.35) 0%,
+    rgba(176, 176, 176, 0.35) 35%,
+    rgba(240, 240, 240, 0.85) 50%,
+    rgba(176, 176, 176, 0.35) 65%,
+    rgba(176, 176, 176, 0.35) 100%
+  );
+  background-size: 320% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: doorway-shimmer 2.4s ease-in-out infinite;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+body.typewriter-page-active.started .doorway-cta--initial {
+  opacity: 0;
+  transform: translateY(-16px);
+}
+
+.doorway-ionoff {
+  display: inline-flex;
+  gap: clamp(2px, 0.25vw, 6px);
+  align-items: center;
+  margin-left: clamp(6px, 1vw, 16px);
+}
+
+.doorway-ionoff-block {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(4px, 0.6vw, 8px) clamp(10px, 1.2vw, 18px);
+  background-color: #000000;
+  border-radius: 4px;
+  font-size: inherit;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+}
+
+.doorway-ionoff-block--i {
+  color: #ffe119;
+}
+
+.doorway-ionoff-block--on {
+  color: #3cb44b;
+}
+
+.doorway-ionoff-block--off {
+  color: #fabed4;
+}
+
+/* Static welcome line - stays in place */
+.doorway-welcome-line {
+  position: absolute;
+  left: 50%;
+  z-index: 5;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(8px, 1.4vw, 20px);
+  font-family: 'Special Elite', serif;
+  font-size: clamp(24px, 3.2vw, 45px);
+  letter-spacing: 0.06em;
+  color: rgba(176, 176, 176, 0.35);
+  text-transform: lowercase;
+  white-space: nowrap; /* Prevent wrapping to keep on one line */
+  flex-wrap: nowrap; /* Prevent flex items from wrapping */
+}
+
+.doorway-welcome-line .doorway-ionoff {
+  margin-left: clamp(6px, 1vw, 16px);
+  gap: clamp(2px, 0.25vw, 6px);
+}
+
+.doorway-welcome-prefix {
+  margin-right: 0;
+}
+
+.doorway-welcome-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0; /* Remove gap so blocks touch */
+  background-color: hsl(0 0% 14%); /* Match typewriter tape color exactly */
+  padding: clamp(4px, 0.5vw, 6px); /* Thin symmetric padding */
+  border-radius: 6px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+}
+
+.doorway-welcome-logo .doorway-ionoff {
+  display: inline-flex;
+  margin-left: 0; /* Remove base margin to keep tape symmetric */
+  gap: clamp(2px, 0.25vw, 6px); /* Gap between blocks */
+}
+
+.doorway-welcome-logo .doorway-ionoff-block {
+  background-color: #000; /* Keep individual blocks black */
+  box-shadow: none;
+  padding: clamp(4px, 0.6vw, 8px) clamp(8px, 1vw, 14px);
+}
+
+/* Instruction line - animates from below to above */
+.doorway-instruction-line {
+  position: absolute;
+  left: 50%;
+  z-index: 6;
+  pointer-events: none;
+  font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
+  font-size: clamp(14px, 1.4vw, 20px);
+  letter-spacing: 0.16em;
+  text-transform: lowercase;
+  background-image: linear-gradient(
+    90deg,
+    rgba(176, 176, 176, 0.35) 0%,
+    rgba(176, 176, 176, 0.35) 35%,
+    rgba(240, 240, 240, 0.85) 50%,
+    rgba(176, 176, 176, 0.35) 65%,
+    rgba(176, 176, 176, 0.35) 100%
+  );
+  background-size: 320% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: doorway-shimmer 2.4s ease-in-out infinite;
+  opacity: 0;
+  transition: transform 0.4s ease, opacity 0.4s ease;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.typewriter-mute-button {
+  pointer-events: auto;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid hsl(0 0% 32%);
+  color: hsl(0 0% 76%);
+  font-size: 1rem;
+  padding: 4px 7px;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: all 0.2s ease;
+  font-family: system-ui, -apple-system, sans-serif;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 26px;
+  opacity: 0.85;
+}
+
+.typewriter-mute-button[data-muted="true"] {
+  opacity: 0.7;
+  color: hsl(0 0% 60%);
+}
+
+.typewriter-mute-svg {
+  display: block;
+}
+
+.typewriter-mute-button:hover {
+  border-color: hsl(0 0% 50%);
+  color: hsl(0 0% 88%);
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 1;
+}
+
+.typewriter-mute-button:active {
+  transform: scale(0.95);
+}
+
+.doorway-instruction-line::selection {
+  color: #e5e7eb;
+}
+
+body.typewriter-page-active.started .doorway-instruction-line {
+  opacity: 1;
+}
+
+@keyframes doorway-shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@keyframes splash-static-density {
+  0% {
+    opacity: 0;
+    background-size: 240px 240px, 190px 190px, 320px 320px;
+  }
+  100% {
+    opacity: 0.65;
+    background-size: 48px 48px, 36px 36px, 64px 64px;
+  }
+}
+
+@keyframes splash-dim {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes splash-text-dim {
+  0% {
+    opacity: 1;
+    filter: contrast(1) brightness(1);
+  }
+  100% {
+    opacity: 0;
+    filter: contrast(0.05) brightness(0.4);
+  }
+}
+
+/* Mobile-specific optimizations */
+@media (max-width: 767px) {
+  /* Prevent zoom on input focus on iOS */
+  #text-input {
+    font-size: 16px !important; /* iOS requires 16px+ to prevent zoom */
+    /* Ensure input can receive focus and keyboard input */
+    pointer-events: auto !important;
+    z-index: 10 !important;
+  }
+  
+  /* Ensure touch targets are large enough */
+  .typewriter-splash {
+    touch-action: manipulation; /* Prevent double-tap zoom */
+    -webkit-tap-highlight-color: transparent; /* Remove tap highlight */
+  }
+  
+  /* Optimize canvas rendering on mobile */
+  .typewriter-container canvas {
+    image-rendering: -webkit-optimize-contrast;
+    image-rendering: crisp-edges;
+  }
+  
+  /* Ensure text is readable on mobile */
+  .doorway-welcome-line,
+  .typewriter-splash h1 {
+    font-size: clamp(20px, 5vw, 32px) !important;
+  }
+  
+  .doorway-instruction-line,
+  .typewriter-splash .doorway-cta {
+    font-size: clamp(12px, 3vw, 18px) !important;
+  }
+}

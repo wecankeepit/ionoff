@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build output
+ionoff/build/
+functions/lib/
+
+# Environment files with secrets
+.env
+.env.local
+.env.*.local
+
+# Firebase
+.firebase/
+firebase-debug.log*
+
+# Logs
+*.log
+npm-debug.log*
+
+# IDE
+.cursor/
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data files
+backups/
+*.tsv
+search-index.json

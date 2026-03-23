@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Clearing Browser Storage...</title>
+</head>
+<body>
+    <h1>Clearing browser storage...</h1>
+    <script>
+        console.log('Clearing browser storage...');
+        
+        // Clear localStorage
+        try {
+            localStorage.clear();
+            console.log('✓ localStorage cleared');
+        } catch(e) {
+            console.error('Failed to clear localStorage:', e);
+        }
+        
+        // Clear sessionStorage
+        try {
+            sessionStorage.clear();
+            console.log('✓ sessionStorage cleared');
+        } catch(e) {
+            console.error('Failed to clear sessionStorage:', e);
+        }
+        
+        // Clear IndexedDB
+        if ('indexedDB' in window) {
+            indexedDB.databases().then(databases => {
+                databases.forEach(db => {
+                    indexedDB.deleteDatabase(db.name);
+                    console.log('✓ Deleted IndexedDB:', db.name);
+                });
+                console.log('✓ All IndexedDB databases cleared');
+                setTimeout(() => {
+                    window.location.href = 'http://localhost:3000';
+                }, 1000);
+            }).catch(e => {
+                console.error('Failed to clear IndexedDB:', e);
+                setTimeout(() => {
+                    window.location.href = 'http://localhost:3000';
+                }, 1000);
+            });
+        } else {
+            console.log('IndexedDB not available');
+            setTimeout(() => {
+                window.location.href = 'http://localhost:3000';
+            }, 500);
+        }
+    </script>
+</body>
+</html>
+
+

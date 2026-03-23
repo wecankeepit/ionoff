@@ -1,0 +1,119 @@
+import React, { useState, useEffect, useRef } from 'react';
+import './TypewriterPage.css';
+
+interface Position {
+  x: number;
+  y: number;
+}
+
+const TypewriterPage: React.FC = () => {
+  const [text, setText] = useState<string>('');
+  const [cursorPosition, setCursorPosition] = useState<Position>({ x: 50, y: 100 });
+  const [isAnimating, setIsAnimating] = useState(false);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const paperRef = useRef<HTMLDivElement>(null);
+
+  const CHAR_WIDTH = 10;
+  const LINE_HEIGHT = 24;
+  const MARGIN_LEFT = 50;
+  const MARGIN_TOP = 100;
+  const MARGIN_RIGHT = 50;
+  const PAGE_WIDTH = 816; // 8.5 inches at 96 DPI
+  const PAGE_HEIGHT = 1056; // 11 inches at 96 DPI
+
+  const handleKeyPress = (event: KeyboardEvent) => {
+    if (event.key === 'Backspace') {
+      setText(prev => prev.slice(0, -1));
+      updateCursorPosition(text.length - 1);
+      return;
+    }
+
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
+      setIsAnimating(true);
+      
+      // Trigger hammer animation
+      setTimeout(() => {
+        setText(prev => prev + event.key);
+        updateCursorPosition(text.length + 1);
+        setIsAnimating(false);
+      }, 150); // Animation duration
+    }
+  };
+
+  const updateCursorPosition = (textLength: number) => {
+    const charsPerLine = Math.floor((PAGE_WIDTH - MARGIN_LEFT - MARGIN_RIGHT) / CHAR_WIDTH);
+    const line = Math.floor(textLength / charsPerLine);
+    const charInLine = textLength % charsPerLine;
+    
+    setCursorPosition({
+      x: MARGIN_LEFT + (charInLine * CHAR_WIDTH),
+      y: MARGIN_TOP + (line * LINE_HEIGHT)
+    });
+  };
+
+  useEffect(() => {
+    document.addEventListener('keydown', handleKeyPress);
+    return () => document.removeEventListener('keydown', handleKeyPress);
+  }, [text, cursorPosition]);
+
+  const renderText = () => {
+    const charsPerLine = Math.floor((PAGE_WIDTH - MARGIN_LEFT - MARGIN_RIGHT) / CHAR_WIDTH);
+    const lines = [];
+    
+    for (let i = 0; i < text.length; i += charsPerLine) {
+      lines.push(text.slice(i, i + charsPerLine));
+    }
+
+    return lines.map((line, index) => (
+      <div key={index} style={{
+        position: 'absolute',
+        left: MARGIN_LEFT,
+        top: MARGIN_TOP + (index * LINE_HEIGHT),
+        fontFamily: 'Courier New, monospace',
+        fontSize: '16px',
+        color: '#1a1a1a',
+        whiteSpace: 'pre'
+      }}>
+        {line}
+      </div>
+    ));
+  };
+
+  return (
+    <div className="typewriter-container">
+      <div className="typewriter-frame">
+        <div className="paper" ref={paperRef}>
+          {renderText()}
+          
+          {/* Cursor */}
+          <div 
+            className="cursor"
+            style={{
+              left: cursorPosition.x,
+              top: cursorPosition.y,
+              height: LINE_HEIGHT - 4
+            }}
+          />
+          
+          {/* Hammer Animation */}
+          {isAnimating && (
+            <div 
+              className="hammer"
+              style={{
+                left: cursorPosition.x,
+                top: cursorPosition.y
+              }}
+            />
+          )}
+        </div>
+      </div>
+      
+      <div className="instructions">
+        <p>Start typing to experience the typewriter...</p>
+        <p>Press any key to see the hammer animation and hear the typewriter sound</p>
+      </div>
+    </div>
+  );
+};
+
+export default TypewriterPage;
