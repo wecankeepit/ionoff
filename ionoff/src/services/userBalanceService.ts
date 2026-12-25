@@ -15,6 +15,13 @@ export interface UserBalanceResult {
   limit: number;
   usage: number;
   message?: string;
+  /** Max AIs for anonymous try-before-pay users (null = no cap) */
+  maxAis?: number | null;
+  /** OpenRouter management key credits remaining (GET /credits), updated each global send */
+  openRouterManagementRemaining?: number | null;
+  /** Change vs previous send-triggered sample */
+  openRouterManagementDelta?: number | null;
+  openRouterManagementUpdatedAt?: string | null;
 }
 
 // Cache balance check results for 30 seconds to avoid excessive API calls

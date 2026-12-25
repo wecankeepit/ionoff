@@ -29,6 +29,29 @@ export interface SystemAccounting {
   tryBeforePayThreshold: number; // Current majority-judgment-winning prompt count
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  /** Optional: management-key GET /credits snapshot (merge), updated each processUserMessage */
+  openRouterManagementRemaining?: number;
+  openRouterManagementPreviousRemaining?: number | null;
+  openRouterManagementDelta?: number;
+  openRouterManagementUpdatedAt?: Timestamp;
+  openRouterManagementLastTriggerConversationId?: string;
+  openRouterManagementLastTriggerMessageId?: string;
+}
+
+/**
+ * Append-only send-triggered snapshot at
+ * system/accounting/openRouterManagementSnapshots/{autoId}
+ */
+export interface OpenRouterManagementSnapshotLog {
+  recordedAt: Timestamp;
+  remaining: number;
+  totalCredits: number;
+  totalUsage: number;
+  previousRemaining: number | null;
+  delta: number;
+  conversationId: string;
+  messageId: string;
+  triggerUserId: string | null;
 }
 
 /**
@@ -90,6 +113,10 @@ export interface ApiCostLog {
   timestamp: Timestamp;
   openRouterModel: string; // e.g., "anthropic/claude-3.5-sonnet"
   success: boolean;
+  callType?: string; // response | grading | synthesis | selfEval | ...
+  provider?: string; // OpenRouter | Gemini
+  cachedTokens?: number; // prompt tokens served from prefix cache
+  cacheWriteTokens?: number; // prompt tokens written to cache
 }
 
 /**

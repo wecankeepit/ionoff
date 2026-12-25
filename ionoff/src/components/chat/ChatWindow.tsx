@@ -20,7 +20,14 @@ import { EditPromptButton } from './EditPromptButton';
 import { useHighlighting } from '../../hooks/useHighlighting';
 import { useAuth } from '../../hooks/useAuth';
 import { ConversationGradeState, RawGrade } from '../../services/localGradeProcessor';
-import { compareMajorityJudgments, MajorityJudgment, GradeCounts } from '../../services/majorityJudgmentService';
+import {
+  compareMajorityJudgments,
+  compareMajorityJudgmentsWithDecisionTieBreak,
+  meanDecisionScore,
+  MajorityJudgment,
+  GradeCounts,
+} from '../../services/majorityJudgmentService';
+import { majorityGrade } from '../../services/majorityJudgment';
 import {
   buildSynthesisWordHighlightMap,
   buildCandidateWordHighlightMap,
@@ -1291,6 +1298,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                               // Filter grades to only those for THIS specific prompt
                               const promptId = message.userPromptMessageId || userMessage?.id;
                               let peerReviewChampion: { modelId: string; displayName: string; color: string } | null = null;
+                              // Level 0 turns break majority-judgment ties by mean decision score
+                              const championPromptMessage = messages.find(m => m.id === promptId);
+                              const isInstantJudgingPrompt =
+                                championPromptMessage?.sendConfig?.instantJudging === true &&
+                                !championPromptMessage?.instantJudgingFallback;
                               
                               if (localGradeState && promptId) {
                                 // Filter peer grades (not self-eval) for this specific prompt
@@ -1317,18 +1329,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                   // Sort by majority judgment to find the winner
                                   const sortedModels = Array.from(modelGradesMap.entries())
                                     .map(([modelId, data]) => {
-                                      // Calculate median grade from grade counts
+                                      // Majority grade from counts (single shared implementation)
                                       const totalGrades = Object.values(data.gradeCounts).reduce((a, b) => a + b, 0);
-                                      let cumulative = 0;
-                                      let medianGrade = 'C'; // default
-                                      const gradeOrder: (keyof GradeCounts)[] = ['A', 'B', 'C', 'D', 'F'];
-                                      for (const grade of gradeOrder) {
-                                        cumulative += data.gradeCounts[grade];
-                                        if (cumulative > totalGrades / 2) {
-                                          medianGrade = grade;
-                                          break;
-                                        }
-                                      }
+                                      const medianGrade = majorityGrade(data.gradeCounts) ?? 'C';
                                       
                                       return {
                                         modelId,
@@ -1339,7 +1342,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                         } as MajorityJudgment
                                       };
                                     })
-                                    .sort((a, b) => compareMajorityJudgments(a.majorityJudgment, b.majorityJudgment));
+                                    .sort((a, b) => {
+                                      if (!isInstantJudgingPrompt) {
+                                        return compareMajorityJudgments(a.majorityJudgment, b.majorityJudgment);
+                                      }
+                                      // Level 0: ties under majority judgment go to the higher mean decision score
+                                      return compareMajorityJudgmentsWithDecisionTieBreak(
+                                        a.majorityJudgment,
+                                        b.majorityJudgment,
+                                        meanDecisionScore(promptPeerGrades.filter((g: RawGrade) => g.candidateModelId === a.modelId)),
+                                        meanDecisionScore(promptPeerGrades.filter((g: RawGrade) => g.candidateModelId === b.modelId))
+                                      );
+                                    });
                                   
                                   if (sortedModels.length > 0) {
                                     const winnerModelId = sortedModels[0].modelId;
@@ -1401,7 +1415,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                              <span className="text-foreground/50">Grade Matrix</span>
                            ) :
                            message.isGradingResponse ? (
-                             <span className="text-foreground/50">{`${message.modelUsed || 'AI'} (Grading)`}</span>
+                             <span className="text-foreground/50">{`${message.modelUsed || 'AI'} (${message.judgeType === 'decision' ? 'Decision judge' : 'Grading'})`}</span>
                            ) :
                           // Show ModelChip for any assistant message with a modelUsed
                           message.modelUsed ? (
@@ -1631,7 +1645,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                         })()}
                         
                         {/* Prompt Analysis Info - for user prompts with calculated values */}
-                        {message.role === 'user' && (message.shannonSurpriseBits !== undefined || (message as any).promptReadingLevel) && (
+                        {message.role === 'user' && (message as any).promptReadingLevel && (
                           <div className="flex items-center gap-2 ml-auto">
                             {expandedPromptMeta.has(message.id) ? (
                               <>
@@ -1645,38 +1659,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                 >
                                   {message.id}
                                 </span>
-                                {(message as any).shannonTokenCount !== undefined && (
-                                  <span 
-                                    className="text-muted-foreground"
-                                    title="Number of tokens analyzed by davinci-002"
-                                  >
-                                    tokens {(message as any).shannonTokenCount}
-                                  </span>
-                                )}
-                                {(message as any).shannonPromptSizeBits !== undefined && (
-                                  <span 
-                                    className="text-muted-foreground"
-                                    title="Size to store prompt as text file (UTF-8 bytes × 8)"
-                                  >
-                                    size {(message as any).shannonPromptSizeBits}
-                                  </span>
-                                )}
-                                {message.shannonSurpriseBits !== undefined && (
-                                  <span 
-                                    className="text-muted-foreground"
-                                    title="Shannon surprise: cumulative information content in bits"
-                                  >
-                                    sprise {message.shannonSurpriseBits}
-                                  </span>
-                                )}
-                                {message.shannonSurpriseBits !== undefined && (message as any).shannonTokenCount > 0 && (
-                                  <span 
-                                    className="text-muted-foreground"
-                                    title="Perplexity: surprise per token (bits/token)"
-                                  >
-                                    plexity {Math.round(message.shannonSurpriseBits / (message as any).shannonTokenCount)}
-                                  </span>
-                                )}
                                 {(message as any).promptCommunicationType && (
                                   <span 
                                     className="text-muted-foreground"
@@ -1700,7 +1682,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                 });
                               }}
                               className="text-muted-foreground hover:text-foreground transition-colors"
-                              title={expandedPromptMeta.has(message.id) ? "Hide prompt metadata" : "Show prompt metadata (tokens, size, surprise, etc.)"}
+                              title={expandedPromptMeta.has(message.id) ? "Hide prompt metadata" : "Show prompt metadata (message ID, communication type, reading level)"}
                             >
                               <MoreHorizontal className="w-3.5 h-3.5" />
                             </button>

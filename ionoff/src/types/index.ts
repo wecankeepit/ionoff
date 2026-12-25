@@ -92,6 +92,7 @@ export interface Message {
     added: string;
   };
   isGradingResponse?: boolean; // Whether this is a grading API response
+  judgeType?: 'decision'; // Level 0: this grading message is from a decision-model judge (modelUsed is its OpenRouter ID)
   graderIdx?: number; // Index of the grader model
   graderModelId?: string; // OpenRouter ID of grader model
   candidatesEvaluated?: number[]; // Indices of models being graded
@@ -108,7 +109,7 @@ export interface Message {
   isCostSummary?: boolean;
   isGradeMatrix?: boolean; // Whether this is the final cost summary from ionoff
   isDebugInfo?: boolean; // Whether this is a debug info message
-  isShannonDebug?: boolean; // Whether this is a Shannon surprise debug message
+  isShannonDebug?: boolean; // Legacy: Shannon surprise debug message (feature retired 2026-11); still hidden
   isPromptAnalysisDebug?: boolean; // Whether this is a prompt analysis debug message
   isPromptResponse?: boolean; // ✅ Whether this is an actual prompt response (AI model OR final ionoff synthesis) - set by backend
   debugIds?: { // Debug identifiers for log retrieval
@@ -155,6 +156,7 @@ export interface Message {
     humanDatasetSessionId?: string; // Session ID when prompt/response came from the human dataset
     humanDatasetSessionTitle?: string; // Session title when prompt/response came from the human dataset
     activeRubricId?: string; // Custom review rubric ID if custom review is enabled
+    instantJudging?: boolean; // Level 0: a panel of decision models grades instead of the AIs (absent/false otherwise)
     selectedModels: Array<{
       openrouterId: string;
       name: string;
@@ -162,6 +164,10 @@ export interface Message {
     }>;
   };
   
+  // Level 0 (instant judging), written to the user message by the backend before any grade
+  instantJudgePanel?: string[]; // OpenRouter IDs of the judges actually used, in order
+  instantJudgingFallback?: boolean; // True if the switch was off and the turn ran as level 1
+
   // +Human response content (user messages only, when plusHumanEnabled)
   plusHumanContent?: string;
   
@@ -182,10 +188,6 @@ export interface Message {
   isEditOf?: string; // If this is an edit, ID of original message
   editGeneration?: number; // 0 = original, 1 = first edit, 2 = second edit, etc.
   
-  // Shannon surprise (user messages only) - informational metric from davinci-002
-  shannonSurpriseBits?: number; // Cumulative Shannon surprise in bits
-  shannonTokenCount?: number; // Number of tokens analyzed by davinci-002
-  shannonPromptSizeBits?: number; // Prompt size in bits (UTF-8 bytes * 8)
   
   // Prompt classification (user messages only) - from workhorse model stack
   promptReadingLevel?: string; // Flesch-Kincaid grade level (e.g., "5", "8-10", "12+")

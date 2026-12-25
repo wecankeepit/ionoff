@@ -5,6 +5,121 @@ import axios from "axios";
  * Rate limit tracker for direct Gemini API
  * Tracks when we hit 429 errors to avoid hammering the API
  */
+/**
+ * Cheapest Google model that currently exists on both the direct API and
+ * OpenRouter ($0.10/M in, $0.40/M out at 2026-09-15 list prices).
+ */
+export const DEFAULT_HOUSEKEEPING_MODEL = "gemini-2.5-flash-lite";
+
+/**
+ * Direct Gemini API list prices, USD per 1M tokens, text modality, ≤200k
+ * context (ai.google.dev/gemini-api/docs/pricing, read 2026-09-15). Used
+ * only when the OpenRouter model cache in Firestore has no entry for the
+ * model; OpenRouter mirrors Google's list prices. Keys are matched as
+ * prefixes against the model id, longest first.
+ */
+const GEMINI_LIST_PRICES: Array<{
+  prefix: string; input: number; output: number; cacheRead: number;
+}> = [
+  {prefix: "gemini-2.5-flash-lite", input: 0.10, output: 0.40, cacheRead: 0.01},
+  {prefix: "gemini-2.5-flash", input: 0.30, output: 2.50, cacheRead: 0.03},
+  {prefix: "gemini-2.5-pro", input: 1.25, output: 10.00, cacheRead: 0.125},
+  {prefix: "gemini-3.1-flash-lite", input: 0.25, output: 1.50, cacheRead: 0.025},
+  {prefix: "gemini-3.1-pro", input: 2.00, output: 12.00, cacheRead: 0.20},
+  {prefix: "gemini-3.5-flash-lite", input: 0.30, output: 2.50, cacheRead: 0.03},
+  {prefix: "gemini-3.5-flash", input: 1.50, output: 9.00, cacheRead: 0.15},
+  {prefix: "gemini-3.6-flash", input: 0.75, output: 3.75, cacheRead: 0.075},
+  {prefix: "gemini-3.7-flash", input: 0.75, output: 3.75, cacheRead: 0.075},
+  {prefix: "gemini-3.8-flash", input: 0.75, output: 3.75, cacheRead: 0.075},
+  {prefix: "gemini-3-flash", input: 0.25, output: 1.50, cacheRead: 0.025},
+];
+const GEMINI_FALLBACK_PRICE = {input: 0.30, output: 2.50, cacheRead: 0.03};
+
+const geminiPriceCache = new Map<string, {
+  price: {input: number; output: number; cacheRead: number; source: string};
+  at: number;
+}>();
+const PRICE_CACHE_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * USD per 1M tokens for a direct-API Gemini model id (e.g. "gemini-2.5-flash").
+ * Order: Firestore `openrouterModels/google_<id>` (refreshed daily by
+ * updateOpenRouterModelsDaily), then the static list above, then a
+ * flash-class fallback. Never throws.
+ * @param {string} modelId - Direct Gemini model id
+ * @param {any} db - Firestore (optional)
+ * @return {Promise<object>} {input, output, cacheRead, source}
+ */
+export async function getGeminiPrice(
+  modelId: string,
+  db?: any
+): Promise<{input: number; output: number; cacheRead: number; source: string}> {
+  const cached = geminiPriceCache.get(modelId);
+  if (cached && Date.now() - cached.at < PRICE_CACHE_TTL_MS) return cached.price;
+
+  let price: {input: number; output: number; cacheRead: number; source: string} |
+    null = null;
+  if (db) {
+    try {
+      const doc = await db.collection("openrouterModels")
+        .doc(`google_${modelId}`).get();
+      const pricing = doc.exists ? doc.data()?.pricing : null;
+      const input = parseFloat(pricing?.prompt);
+      const output = parseFloat(pricing?.completion);
+      if (isFinite(input) && isFinite(output) && input > 0) {
+        const cacheRead = parseFloat(pricing?.input_cache_read);
+        price = {
+          input: input * 1e6,
+          output: output * 1e6,
+          cacheRead: isFinite(cacheRead) ? cacheRead * 1e6 : input * 1e6 * 0.1,
+          source: "openrouterModels",
+        };
+      }
+    } catch (error) {
+      logger.warn("Gemini price lookup failed, using list price", {
+        modelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (!price) {
+    const hit = GEMINI_LIST_PRICES
+      .filter((p) => modelId.startsWith(p.prefix))
+      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    price = hit ?
+      {input: hit.input, output: hit.output, cacheRead: hit.cacheRead, source: "list"} :
+      {...GEMINI_FALLBACK_PRICE, source: "fallback"};
+    // Static answers are free to recompute; only cache Firestore lookups so a
+    // db-less call never shadows a later db-backed one.
+    return price;
+  }
+  geminiPriceCache.set(modelId, {price, at: Date.now()});
+  return price;
+}
+
+/**
+ * Cost of a direct Gemini call from its usageMetadata. Thinking tokens are
+ * billed as output; cached prompt tokens at the cache-read rate. Google
+ * Search grounding is NOT added: it is free up to 1,500 requests/day (2.x)
+ * or 5,000/month (3.x), far above ionoff's volume; the `grounded` flag in
+ * the returned usage lets that be revisited.
+ * @param {any} usageMetadata - response.data.usageMetadata
+ * @param {object} price - From getGeminiPrice
+ * @return {number} USD
+ */
+export function geminiCostFromUsage(
+  usageMetadata: any,
+  price: {input: number; output: number; cacheRead: number}
+): number {
+  const prompt = usageMetadata?.promptTokenCount || 0;
+  const cachedTokens = Math.min(usageMetadata?.cachedContentTokenCount || 0, prompt);
+  const output = (usageMetadata?.candidatesTokenCount || 0) +
+    (usageMetadata?.thoughtsTokenCount || 0);
+  return ((prompt - cachedTokens) * price.input +
+    cachedTokens * price.cacheRead +
+    output * price.output) / 1e6;
+}
+
 const rateLimitTracker = {
   lastRateLimitTime: 0,
   rateLimitCooldownMs: 60000, // 1 minute cooldown after 429
@@ -404,9 +519,11 @@ export async function callGeminiWithFallback(
   }
 
   // OTHERS PATH (Housekeeping calls)
-  // Use userSelectedModel if provided, otherwise default to gemini-2.0-flash-lite
-  const defaultHousekeepingModel = "gemini-2.0-flash-lite";
-  const defaultHousekeepingOpenRouterModel = "google/gemini-2.0-flash-lite-001";
+  // Use userSelectedModel if provided, otherwise the cheapest live Google
+  // model (gemini-2.0-flash-lite was retired and returned 404 on both paths).
+  const defaultHousekeepingModel = DEFAULT_HOUSEKEEPING_MODEL;
+  const defaultHousekeepingOpenRouterModel =
+    `google/${DEFAULT_HOUSEKEEPING_MODEL}`;
 
   // Determine which model to use
   let housekeepingModel = defaultHousekeepingModel;
@@ -830,21 +947,32 @@ async function callGeminiDirect(
   }
 
   const usage = response.data?.usageMetadata || {};
-  const costUSD = (usage.promptTokenCount || 0) * 0.00000001 +
-                  (usage.candidatesTokenCount || 0) * 0.00000004;
+  const price = await getGeminiPrice(modelId, options.db);
+  const costUSD = geminiCostFromUsage(usage, price);
+  const grounded = Array.isArray(
+    response.data?.candidates?.[0]?.groundingMetadata?.webSearchQueries
+  ) && response.data.candidates[0].groundingMetadata.webSearchQueries.length > 0;
 
   logger.info("Direct Gemini call succeeded", {
     modelId,
     elapsedSeconds: elapsedTime,
     costUSD,
+    priceSource: price.source,
+    grounded,
   });
 
   return {
     content,
     usage: {
       prompt_tokens: usage.promptTokenCount || 0,
-      completion_tokens: usage.candidatesTokenCount || 0,
+      // Thinking tokens are billed as output; keep them in the count.
+      completion_tokens: (usage.candidatesTokenCount || 0) +
+        (usage.thoughtsTokenCount || 0),
       total_tokens: usage.totalTokenCount || 0,
+      // Implicit-cache hits (Gemini 2.5+); 0 when nothing was reused.
+      cached_tokens: usage.cachedContentTokenCount || 0,
+      reasoning_tokens: usage.thoughtsTokenCount || 0,
+      grounded,
     },
     costUSD,
     elapsedSeconds: elapsedTime,
@@ -868,6 +996,9 @@ async function callGeminiViaOpenRouter(
   const requestBody: any = {
     model: modelId,
     temperature: options.temperature ?? 0.3,
+    // Request usage accounting so OpenRouter returns the authoritative
+    // usage.cost instead of omitting it (see index.ts buildRequestBody).
+    usage: {include: true},
   };
 
   // Build messages from either prompt or messages array
@@ -904,7 +1035,11 @@ async function callGeminiViaOpenRouter(
   }
 
   const usage = response.data?.usage || {};
-  const costUSD = parseFloat(response.data?.usage?.total_cost || "0");
+  // OpenRouter returns the authoritative charge in usage.cost (we send
+  // usage:{include:true}); fall back to the legacy total_cost field.
+  const costUSD = parseFloat(
+    (usage.cost ?? usage.total_cost ?? 0).toString()
+  ) || 0;
 
   logger.info("OpenRouter call succeeded", {
     modelId,
@@ -918,6 +1053,8 @@ async function callGeminiViaOpenRouter(
       prompt_tokens: usage.prompt_tokens || 0,
       completion_tokens: usage.completion_tokens || 0,
       total_tokens: usage.total_tokens || 0,
+      cached_tokens: usage.prompt_tokens_details?.cached_tokens || 0,
+      cache_write_tokens: usage.prompt_tokens_details?.cache_write_tokens || 0,
     },
     costUSD,
     elapsedSeconds: elapsedTime,

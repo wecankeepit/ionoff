@@ -9,11 +9,35 @@ import {
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
 import axios from "axios";
+import * as https from "https";
+
+// noragsearch-style LLM selection over a user's own conversations.
+export {searchConversations} from "./conversationSearch";
+// Level 0 instant judging: decision-model roster (nightly + manual trigger).
+export {
+  updateDecisionRosterDaily,
+  triggerUpdateDecisionRoster,
+} from "./decisionRoster";
 import {jsonrepair} from "jsonrepair";
 import * as admin from "firebase-admin";
 import {initializeApp} from "firebase-admin/app";
 import {getFirestore, FieldValue, Timestamp} from "firebase-admin/firestore";
-import {callGeminiWithFallback} from "./geminiCallService";
+import {
+  callGeminiWithFallback,
+  DEFAULT_HOUSEKEEPING_MODEL,
+} from "./geminiCallService";
+import {
+  buildConversationHistory,
+  buildContextBlock,
+  toChatMessages,
+} from "./conversationHistory";
+import {extractCacheUsage} from "./accounting/costLogger";
+import {
+  readSwitches,
+  runInstantJudging,
+  runShadowJudging,
+  JudgingTurn,
+} from "./instantJudging";
 import {
   provisionUserKey,
   checkUserBalance,
@@ -24,6 +48,7 @@ import {
   getEffectiveApiKey,
   logDailySystemUsage,
   addFundsToUserKey,
+  fetchOpenRouterManagementCreditsSnapshot,
 } from "./accounting/openRouterKeyManager";
 import {
   fetchOrchestrationPrompt,
@@ -431,7 +456,7 @@ async function callGeminiWithRetry(
     try {
       const response = await axios.post(
         "https://generativelanguage.googleapis.com/v1beta/models/" +
-        "gemini-2.0-flash-lite:generateContent",
+        `${DEFAULT_HOUSEKEEPING_MODEL}:generateContent`,
         {
           contents: [{parts: [{text: prompt}]}],
           generationConfig: {
@@ -469,118 +494,33 @@ async function callGeminiWithRetry(
 }
 
 /**
- * Fetch conversation history for API context
- * 🎯 FIX: Include the "best available" response for each user prompt:
- *    - If synthesized response exists → use that
- *    - Otherwise → use the first model response (best we have so far)
- * This ensures concurrent prompts include prior context even if synthesis
- * hasn't arrived yet.
+ * Fetch the conversation history for a turn's API calls.
+ *
+ * Delegates to the server-side builder in conversationHistory.ts, which
+ * excludes edited (overwritten) prompts, pins each prior turn's assistant
+ * entry the first time it is sent (append-only, so provider prefix caches
+ * keep hitting), and compacts long histories (historyCompaction.ts).
+ * The returned array ends with the current prompt as its last user message.
  * @param {string} conversationId - Conversation ID
  * @param {any} db - Firestore database instance
- * @return {Promise<Array>} History array with user messages and best responses
+ * @param {object} options - currentUserPromptId, compaction mode, userId
+ * @return {Promise<Array>} History array ending with the current prompt
  */
 async function fetchConversationHistory(
   conversationId: string,
-  db: any
+  db: any,
+  options: {
+    currentUserPromptId?: string;
+    compaction?: "off" | "read" | "write";
+    userId?: string;
+  } = {}
 ): Promise<Array<{role: string; content: string}>> {
-  const messagesSnapshot = await db
-    .collection("conversations")
-    .doc(conversationId)
-    .collection("messages")
-    .orderBy("timestamp", "asc")
-    .get();
-
-  const history: Array<{role: string; content: string}> = [];
-
-  // Step 1: Collect all messages grouped by role/type
-  const userMessages: Array<{id: string; timestamp: any; content: string}> = [];
-  const synthResponses: Map<string, {content: string; timestamp: any}> =
-    new Map();
-  const modelResponses: Map<string, Array<{content: string; timestamp: any}>> =
-    new Map();
-
-  messagesSnapshot.docs.forEach((doc: any) => {
-    const data = doc.data();
-    const docId = doc.id;
-
-    if (data.role === "user") {
-      userMessages.push({
-        id: docId,
-        timestamp: data.timestamp,
-        content: data.content,
-      });
-    } else if (data.role === "assistant") {
-      const userPromptId = data.userPromptMessageId;
-
-      if (data.isSynthesized === true && !data.synthesisVariant) {
-        // Synthesized response - best available
-        if (userPromptId) {
-          synthResponses.set(userPromptId, {
-            content: data.content,
-            timestamp: data.timestamp,
-          });
-        }
-      } else if (
-        data.isPromptResponse === true &&
-        !data.isGradingResponse &&
-        !data.isDebugInfo &&
-        !data.isCostSummary &&
-        !data.isGradeMatrix
-      ) {
-        // Model response - track as fallback
-        if (userPromptId) {
-          if (!modelResponses.has(userPromptId)) {
-            modelResponses.set(userPromptId, []);
-          }
-          modelResponses.get(userPromptId)!.push({
-            content: data.content,
-            timestamp: data.timestamp,
-          });
-        }
-      }
-    }
+  return buildConversationHistory(db, conversationId, {
+    currentUserPromptId: options.currentUserPromptId,
+    compaction: options.compaction || "read",
+    userId: options.userId,
+    pin: true,
   });
-
-  // Step 2: Build history in order - user message + best available response
-  for (const userMsg of userMessages) {
-    history.push({
-      role: "user",
-      content: userMsg.content,
-    });
-
-    // Find best available response for this user message
-    const synth = synthResponses.get(userMsg.id);
-    if (synth) {
-      // Synthesized response exists - use it
-      history.push({
-        role: "assistant",
-        content: synth.content,
-      });
-    } else {
-      // No synthesis yet - use first model response if available
-      const responses = modelResponses.get(userMsg.id);
-      if (responses && responses.length > 0) {
-        // Sort by timestamp and use the first (earliest) response
-        responses.sort((a, b) => {
-          const aTime = a.timestamp?.toDate?.() || new Date(a.timestamp);
-          const bTime = b.timestamp?.toDate?.() || new Date(b.timestamp);
-          return aTime.getTime() - bTime.getTime();
-        });
-        history.push({
-          role: "assistant",
-          content: responses[0].content,
-        });
-        logger.info("📝 Using first model response as fallback history", {
-          userPromptId: userMsg.id,
-          responseCount: responses.length,
-          contentPreview: responses[0].content.substring(0, 100),
-        });
-      }
-      // If no response at all yet, skip assistant entry for this turn
-    }
-  }
-
-  return history;
 }
 
 /**
@@ -640,245 +580,6 @@ async function handleCancellation(
     });
 }
 /**
- * Compute Shannon surprise bits for a user prompt using OpenAI davinci-002
- * Uses echo + logprobs to get exact information content measurement
- * Runs in parallel with model queries, does not block main pipeline
- * @param {string} userPrompt - The user's prompt text
- * @param {string} openAiApiKey - OpenAI API key
- * @param {string} conversationId - Conversation ID for debug messages
- * @param {string} userPromptMessageId - User prompt message ID to update
- * @param {any} db - Firestore database instance
- * @return {Promise<number | null>} Shannon surprise in bits, or null on failure
- */
-async function computeShannonSurprise(
-  userPrompt: string,
-  openAiApiKey: string,
-  conversationId: string,
-  userPromptMessageId: string,
-  db: any
-): Promise<number | null> {
-  const startTime = Date.now();
-
-  // Skip if no API key configured
-  if (!openAiApiKey) {
-    logger.warn("Shannon surprise: No OpenAI API key configured, skipping");
-    return null;
-  }
-
-  // Skip very short prompts (less meaningful Shannon calculation)
-  if (!userPrompt || userPrompt.trim().length < 3) {
-    logger.info("Shannon surprise: Prompt too short, skipping", {
-      promptLength: userPrompt?.length || 0,
-    });
-    return null;
-  }
-
-  try {
-    // 📤 Save debug message: API call sent (for prodmode OFF)
-    await withTimeout(
-      db.collection("conversations")
-        .doc(conversationId)
-        .collection("messages")
-        .add({
-          role: "assistant",
-          content: "**Shannon Surprise API Call** → " +
-            "`davinci-002` [OpenAI]\n\n" +
-            "```json\n" +
-            JSON.stringify({
-              model: "davinci-002",
-              prompt: userPrompt.substring(0, 100) +
-                (userPrompt.length > 100 ? "..." : ""),
-              max_tokens: 0,
-              echo: true,
-              logprobs: 1,
-            }, null, 2) +
-            "\n```",
-          timestamp: new Date(),
-          isSynthesized: false,
-          modelUsed: "ionoff-debug",
-          isShannonDebug: true,
-          debug: {
-            apiCallType: "shannon_surprise",
-            provider: "OpenAI",
-          },
-        }),
-      10000,
-      "Save Shannon API call debug message"
-    );
-
-    logger.info("Shannon surprise: Calling OpenAI davinci-002", {
-      conversationId,
-      promptLength: userPrompt.length,
-    });
-
-    // Call OpenAI completions API with echo + logprobs
-    const response = await withTimeout(
-      axios.post(
-        "https://api.openai.com/v1/completions",
-        {
-          model: "davinci-002",
-          prompt: userPrompt,
-          max_tokens: 0,
-          echo: true,
-          logprobs: 1,
-        },
-        {
-          headers: {
-            "Authorization": `Bearer ${openAiApiKey.trim()}`,
-            "Content-Type": "application/json",
-          },
-          timeout: 30000,
-        }
-      ),
-      35000,
-      "OpenAI Shannon surprise API call"
-    );
-
-    const elapsedMs = Date.now() - startTime;
-
-    // Extract logprobs and calculate Shannon surprise
-    const logprobs = response.data?.choices?.[0]?.logprobs;
-    if (!logprobs || !logprobs.token_logprobs) {
-      logger.warn("Shannon surprise: No logprobs in response", {
-        conversationId,
-        hasChoices: !!response.data?.choices,
-      });
-      return null;
-    }
-
-    const tokenLogprobs: (number | null)[] = logprobs.token_logprobs;
-    const tokens: string[] = logprobs.tokens || [];
-
-    // Sum logprobs (skip null for first token)
-    let totalLogprob = 0;
-    let validTokenCount = 0;
-    for (const lp of tokenLogprobs) {
-      if (lp !== null) {
-        totalLogprob += lp;
-        validTokenCount++;
-      }
-    }
-
-    // Convert to bits: -sum(ln(p)) / ln(2)
-    const shannonBits = Math.round(-totalLogprob / Math.log(2));
-
-    logger.info("Shannon surprise: Calculation complete", {
-      conversationId,
-      userPromptMessageId,
-      shannonBits,
-      tokenCount: validTokenCount,
-      totalLogprob: totalLogprob.toFixed(4),
-      elapsedMs,
-    });
-
-    // 📥 Save debug message: Response received (for prodmode OFF)
-    await withTimeout(
-      db.collection("conversations")
-        .doc(conversationId)
-        .collection("messages")
-        .add({
-          role: "assistant",
-          content: "**Shannon Surprise Result** ← " +
-            "`davinci-002` [OpenAI]\n\n" +
-            "- **Tokens**: " + validTokenCount + "\n" +
-            "- **Total LogProb**: " + totalLogprob.toFixed(4) + "\n" +
-            "- **Shannon Surprise**: **" + shannonBits + " bits**\n" +
-            "- **Elapsed**: " + elapsedMs + "ms\n\n" +
-            "```json\n" +
-            JSON.stringify({
-              tokens: tokens.slice(0, 20),
-              token_logprobs: tokenLogprobs.slice(0, 20),
-              truncated: tokens.length > 20,
-            }, null, 2) +
-            "\n```",
-          timestamp: new Date(),
-          isSynthesized: false,
-          modelUsed: "ionoff-debug",
-          isShannonDebug: true,
-          debug: {
-            apiCallType: "shannon_surprise_result",
-            provider: "OpenAI",
-            shannonBits,
-            tokenCount: validTokenCount,
-            elapsedMs,
-          },
-        }),
-      10000,
-      "Save Shannon result debug message"
-    );
-
-    // 🎯 Update user prompt message with Shannon data
-    // Calculate prompt size in bits (UTF-8 encoded bytes * 8)
-    const promptSizeBits = Buffer.byteLength(userPrompt, "utf8") * 8;
-
-    await withTimeout(
-      db.collection("conversations")
-        .doc(conversationId)
-        .collection("messages")
-        .doc(userPromptMessageId)
-        .update({
-          shannonSurpriseBits: shannonBits,
-          shannonTokenCount: validTokenCount,
-          shannonPromptSizeBits: promptSizeBits,
-        }),
-      10000,
-      "Update user message with Shannon data"
-    );
-
-    logger.info("Shannon surprise: Updated user message", {
-      conversationId,
-      userPromptMessageId,
-      shannonBits,
-    });
-
-    return shannonBits;
-  } catch (error) {
-    const elapsedMs = Date.now() - startTime;
-    logger.error("Shannon surprise: API call failed", {
-      conversationId,
-      error: error instanceof Error ? error.message : String(error),
-      elapsedMs,
-    });
-
-    // Save error debug message (for prodmode OFF)
-    try {
-      await withTimeout(
-        db.collection("conversations")
-          .doc(conversationId)
-          .collection("messages")
-          .add({
-            role: "assistant",
-            content: "**Shannon Surprise Error** ⚠️\n\n" +
-              "Error: " +
-              (error instanceof Error ? error.message : String(error)) +
-              "\n" +
-              "Elapsed: " + elapsedMs + "ms\n\n" +
-              "_Shannon calculation failed but main pipeline continues._",
-            timestamp: new Date(),
-            isSynthesized: false,
-            modelUsed: "ionoff-debug",
-            isShannonDebug: true,
-            debug: {
-              apiCallType: "shannon_surprise_error",
-              error: error instanceof Error ? error.message : String(error),
-              elapsedMs,
-            },
-          }),
-        10000,
-        "Save Shannon error debug message"
-      );
-    } catch (saveError) {
-      logger.error("Shannon surprise: Failed to save error message", {
-        saveError,
-      });
-    }
-
-    // Return null - don't break main pipeline
-    return null;
-  }
-}
-
-/**
  * Classify user prompt by reading level and communication type
  * Uses workhorse model stack (Gemini API → OpenRouter fallback)
  * @param {string} userPrompt - The user's prompt text
@@ -916,7 +617,7 @@ async function classifyUserPrompt(
         .add({
           role: "assistant",
           content: "**Prompt Analysis API Call** → " +
-            "`gemini-2.0-flash-lite` [Gemini API]\n\n" +
+            `\`${DEFAULT_HOUSEKEEPING_MODEL}\` [Gemini API]\n\n` +
             "Analyzing reading level and communication type...",
           timestamp: new Date(),
           isSynthesized: false,
@@ -1143,7 +844,7 @@ export const processUserMessage = onDocumentCreated(
   {
     document: "conversations/{conversationId}/messages/{messageId}",
     // EUMPWU: OpenRouter key now comes from user's Firestore doc, not secrets
-    secrets: ["GOOGLE_API_KEY", "OPENAI_API_KEY"],
+    secrets: ["GOOGLE_API_KEY", "OPENROUTER_API_KEY"],
   },
   async (event) => {
     const messageData = event.data?.data();
@@ -1258,6 +959,80 @@ export const processUserMessage = onDocumentCreated(
         attempts,
       });
       return; // Exit - another instance is handling this
+    }
+
+    // 📊 Management-account credits (OPENROUTER_API_KEY): one GET /credits per
+    // globally processed user-send; delta = newRemaining − previous snapshot.
+    // Also appends system/accounting/openRouterManagementSnapshots for series.
+    try {
+      const creditsSnap = await fetchOpenRouterManagementCreditsSnapshot();
+      if (creditsSnap !== null) {
+        const newRemaining = creditsSnap.remaining;
+        const accountingRef = db.doc("system/accounting");
+        let prior: number | null = null;
+        let delta = 0;
+        await db.runTransaction(async (transaction) => {
+          const snap = await transaction.get(accountingRef);
+          prior = snap.exists &&
+            typeof snap.data()?.openRouterManagementRemaining === "number" ?
+            snap.data()!.openRouterManagementRemaining as number :
+            null;
+          delta = prior !== null ? newRemaining - prior : 0;
+          transaction.set(
+            accountingRef,
+            {
+              openRouterManagementRemaining: newRemaining,
+              openRouterManagementPreviousRemaining: prior,
+              openRouterManagementDelta: delta,
+              openRouterManagementUpdatedAt:
+                FieldValue.serverTimestamp(),
+              openRouterManagementLastTriggerConversationId: conversationId,
+              openRouterManagementLastTriggerMessageId: messageId,
+            },
+            {merge: true},
+          );
+        });
+
+        try {
+          const convSnap = await db.collection("conversations")
+            .doc(conversationId)
+            .get();
+          const triggerUserId =
+            (convSnap.data()?.userId as string | undefined) ?? null;
+          await db
+            .collection("system")
+            .doc("accounting")
+            .collection("openRouterManagementSnapshots")
+            .add({
+              recordedAt: FieldValue.serverTimestamp(),
+              remaining: creditsSnap.remaining,
+              totalCredits: creditsSnap.totalCredits,
+              totalUsage: creditsSnap.totalUsage,
+              previousRemaining: prior,
+              delta,
+              conversationId,
+              messageId,
+              triggerUserId,
+            });
+        } catch (logErr: unknown) {
+          logger.warn("OpenRouter management snapshot history write failed", {
+            conversationId,
+            messageId,
+            error: logErr instanceof Error ? logErr.message : String(logErr),
+          });
+        }
+
+        logger.info("OpenRouter management account snapshot (per send)", {
+          conversationId,
+          messageId,
+        });
+      }
+    } catch (snapErr: unknown) {
+      logger.warn("OpenRouter management snapshot skipped", {
+        conversationId,
+        messageId,
+        error: snapErr instanceof Error ? snapErr.message : String(snapErr),
+      });
     }
 
     // CRITICAL: Set processing flag to prevent premature synthesis triggers
@@ -1381,10 +1156,12 @@ export const processUserMessage = onDocumentCreated(
     // Fetch conversation history for grading context
     const conversationHistory = await fetchConversationHistory(
       conversationId,
-      db
+      db,
+      {currentUserPromptId: messageId, compaction: "write"}
     );
     logger.info("Fetched conversation history", {
       historyLength: conversationHistory.length,
+      compacted: conversationHistory.some((m: any) => m.summary === true),
     });
 
     // Check if this is the first user message
@@ -1616,12 +1393,20 @@ export const processUserMessage = onDocumentCreated(
         });
       }
 
-      // Get OpenAI API key for Shannon surprise (optional)
-      const openAiApiKey = process.env.OPENAI_API_KEY?.trim() || "";
-
       let topTModels: string[] = [];
       let availableModels: any[] = [];
       const modelCapabilities = new Map<string, any>();
+
+      // 🛡️ Cap anonymous try-before-pay prompts to max 3 AIs
+      const ANON_MAX_AIS = 3;
+      if (isAnonymousPrompt && selectedModels &&
+          Array.isArray(selectedModels) && selectedModels.length > ANON_MAX_AIS) {
+        logger.info("🛡️ Capping anonymous user AIs", {
+          requested: selectedModels.length,
+          capped: ANON_MAX_AIS,
+        });
+        selectedModels.length = ANON_MAX_AIS;
+      }
 
       // Use selectedModels if available, otherwise fetch from topModels
       if (selectedModels && Array.isArray(selectedModels) &&
@@ -1746,24 +1531,6 @@ export const processUserMessage = onDocumentCreated(
         strategy: "parallel_unified",
       });
 
-      // 🎯 Start Shannon surprise calculation in parallel (non-blocking)
-      // This runs alongside model queries and doesn't affect main pipeline
-      const shannonPromise = openAiApiKey ?
-        computeShannonSurprise(
-          messageData.content,
-          openAiApiKey,
-          conversationId,
-          messageId,
-          db
-        ).catch((err) => {
-          // Log but don't throw - Shannon is informational only
-          logger.warn("Shannon surprise failed (non-critical)", {
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return null;
-        }) :
-        Promise.resolve(null);
-
       // 🎯 Start prompt classification in parallel (non-blocking)
       // Uses workhorse model stack (Gemini API → OpenRouter fallback)
       const classificationPromise = classifyUserPrompt(
@@ -1782,7 +1549,7 @@ export const processUserMessage = onDocumentCreated(
       // Unified workflow: Use parallel queries for all T values (including T=1)
       // T=1 will have 1 model, no peer grading, and direct output
       // T=2+ will have peer grading and synthesis
-      // Run model queries, Shannon, and classification in parallel
+      // Run model queries and classification in parallel
       await Promise.all([
         handleParallelQueries(
           topTModels,
@@ -1800,7 +1567,6 @@ export const processUserMessage = onDocumentCreated(
           selfgradeEnabled, // Pass self-grading system setting
           isAnonymousPrompt // Coopital: flag anonymous try-before-pay prompts
         ),
-        shannonPromise, // Non-blocking, errors already caught
         classificationPromise, // Non-blocking, errors already caught
       ]);
     } catch (error) {
@@ -1903,184 +1669,57 @@ function extractReasoning(message: any): {content: string; reasoning: any} {
  */
 
 /**
- * Write detailed cost breakdown to conversationCosts collection
- * @param {any} db - Firestore database instance
- * @param {string} conversationId - Conversation ID
- * @param {any[]} arrivedResponses - Array of model responses with cost data
- * @param {any[]} gradingResults - Array of grading results with cost data
- * @param {number} queryPhaseTime - Query phase elapsed time (seconds)
- * @param {number} gradingPhaseTime - Grading phase elapsed time (seconds)
- * @param {number} synthesisTime - Synthesis phase elapsed time (seconds)
- * @param {number} totalElapsedSeconds - Total elapsed time (seconds)
- * @param {number} modelResponseTotal - Total cost for model responses
- * @param {number} gradingTotal - Total cost for grading
- * @param {number} grandTotal - Grand total cost
- * @param {any} messageData - User message data
- * @param {string} userPromptMessageId - User prompt message ID
- * @param {number} promptWordCount - Number of words in user prompt
- * @param {number} aisNumber - Number of AIs used
- * @param {string} prioritySetting - Priority setting
- * @param {string} reasoningEffort - Reasoning effort level
- * @param {any} synthesisResult - Synthesis result object (if available)
- * @return {Promise<void>} Promise that resolves when cost data is written
+ * Assemble the data the level 0 judging module needs for this turn.
+ * @param {object} args - Turn state from handleParallelQueries
+ * @return {Promise<JudgingTurn>} Judging turn
  */
-async function writeConversationCosts(
-  db: any,
-  conversationId: string,
-  arrivedResponses: any[],
-  gradingResults: any[],
-  queryPhaseTime: number,
-  gradingPhaseTime: number,
-  synthesisTime: number,
-  totalElapsedSeconds: number,
-  modelResponseTotal: number,
-  gradingTotal: number,
-  grandTotal: number,
-  messageData: any,
-  userPromptMessageId: string,
-  promptWordCount: number,
-  aisNumber: number,
-  prioritySetting: string,
-  reasoningEffort: string,
-  synthesisResult?: any
-): Promise<void> {
-  try {
-    // Get conversation data for userId
-    const conversationDoc = await withTimeout(
-      db.collection("conversations")
-        .doc(conversationId)
-        .get(),
-      30000,
-      "Fetch conversation for cost tracking"
-    ) as any;
-    const userId = conversationDoc.data()?.userId || "unknown";
-
-    // Build modelResponses array with detailed cost info
-    const modelResponses = arrivedResponses.map((resp) => ({
-      modelId: resp.modelId,
-      costUSD: resp.costUSD || 0,
-      promptTokens: resp.usage?.prompt_tokens || 0,
-      completionTokens: resp.usage?.completion_tokens || 0,
-      totalTokens: resp.usage?.total_tokens || 0,
-      elapsedSeconds: resp.elapsedSeconds || 0,
-    }));
-
-    // Build gradingCalls array with detailed cost info
-    const gradingCalls = gradingResults
-      .filter((result) => result && result.metadata)
-      .map((result) => ({
-        graderModelId: result.metadata.model,
-        peerModelId: result.metadata.peerModelId || null,
-        costUSD: result.metadata.costUSD || 0,
-        promptTokens: result.metadata.usage?.prompt_tokens || 0,
-        completionTokens: result.metadata.usage?.completion_tokens || 0,
-        totalTokens: result.metadata.usage?.total_tokens || 0,
-        elapsedSeconds: result.metadata.elapsedSeconds || 0,
-        extractionCostUSD: 0.000003, // Estimated Gemini extraction cost
-      }));
-
-    // Build geminiExtractions summary
-    const geminiExtractions = {
-      count: gradingCalls.length,
-      estimatedCostUSD: 0.000003,
-      totalEstimatedCostUSD: gradingCalls.length * 0.000003,
-    };
-
-    // Build synthesis cost data (if available)
-    let synthesis: any = null;
-    let synthesisCostUSD = 0;
-
-    if (synthesisResult) {
-      synthesisCostUSD = synthesisResult.totalCost || 0;
-
-      // Check if synthesisApiCalls is available (for variant tracking)
-      const variants = synthesisResult.synthesisApiCalls?.map((call: any) => ({
-        variant: call.variant || "unknown",
-        modelId: call.model || "unknown",
-        costUSD: call.costUSD || 0,
-        promptTokens: call.usage?.prompt_tokens || 0,
-        completionTokens: call.usage?.completion_tokens || 0,
-        totalTokens: call.usage?.total_tokens || 0,
-        elapsedSeconds: call.elapsedSeconds || 0,
-        ionoffEquals: call.ionoffEquals || false,
-      })) || [];
-
-      synthesis = {
-        finalVariant: synthesisResult.synthesisPromptVariant || "unknown",
-        totalCostUSD: synthesisCostUSD,
-        variants: variants.length > 0 ? variants : [{
-          variant: synthesisResult.synthesisPromptVariant || "single",
-          modelId: arrivedResponses[0]?.modelId || "unknown",
-          costUSD: synthesisCostUSD,
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-          elapsedSeconds: synthesisTime,
-          ionoffEquals: true,
-        }],
-      };
-    }
-
-    // Build cost document
-    const costDocument = {
-      conversationId,
-      userId,
-      userPromptMessageId,
-      timestamp: new Date(),
-
-      modelResponses,
-      gradingCalls,
-      geminiExtractions,
-
-      ...(synthesis && {synthesis}),
-
-      timings: {
-        queryPhaseSeconds: queryPhaseTime,
-        gradingPhaseSeconds: gradingPhaseTime,
-        ...(synthesisTime > 0 && {synthesisPhaseSeconds: synthesisTime}),
-        totalElapsedSeconds,
-      },
-
-      totals: {
-        modelResponsesCostUSD: modelResponseTotal,
-        gradingCostUSD: gradingTotal,
-        geminiExtractionsCostUSD: geminiExtractions.totalEstimatedCostUSD,
-        synthesisCostUSD,
-        grandTotalUSD: grandTotal + synthesisCostUSD,
-      },
-
-      configuration: {
-        aisNumber,
-        prioritySetting,
-        reasoningSetting: reasoningEffort,
-        webGroundingSetting: messageData.webEnabled ?? true,
-        selfevalSetting: messageData.selfEvalEnabled ?? false,
-        txtSetting: messageData.txtEnabled ?? false,
-        promptWordCount,
-      },
-    };
-
-    // Write to conversationCosts collection (use conversationId as document ID)
-    await withTimeout(
-      db.collection("conversationCosts")
-        .doc(conversationId)
-        .set(costDocument),
-      30000,
-      "Write conversation cost document"
-    );
-
-    logger.info("💾 Conversation costs written to database", {
-      conversationId,
-      grandTotal: costDocument.totals.grandTotalUSD,
-      modelResponsesCount: modelResponses.length,
-      gradingCallsCount: gradingCalls.length,
-    });
-  } catch (error) {
-    logger.error("❌ Failed to write conversation costs", {
-      conversationId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
+async function buildJudgingTurn(args: {
+  db: any;
+  openRouterApiKey: string;
+  conversationId: string;
+  userPromptMessageId: string;
+  isAnonymousPrompt: boolean;
+  messageData: any;
+  conversationHistory: Array<{role: string; content: string}>;
+  arrivedResponses: any[];
+  prioritySetting: string;
+  aisNumber: number;
+  reasoningEffort: string;
+  promptWordCount: number;
+  gradingPromptVersion: string | null;
+}): Promise<JudgingTurn> {
+  const conversationDoc = await withTimeout(
+    args.db.collection("conversations").doc(args.conversationId).get(),
+    30000,
+    "Fetch conversation doc for instant judging"
+  ) as any;
+  return {
+    db: args.db,
+    apiKey: args.openRouterApiKey,
+    conversationId: args.conversationId,
+    userId: conversationDoc.data()?.userId || "",
+    userPromptMessageId: args.userPromptMessageId,
+    isAnonymous: args.isAnonymousPrompt,
+    // The same context block peer graders see.
+    contextBlock: buildContextBlock(
+      args.conversationHistory.slice(0, -1),
+      args.messageData?.content || ""
+    ),
+    candidates: args.arrivedResponses.map((r: any) => ({
+      displayedModelId: r.displayedModelId || r.modelId,
+      modelId: r.modelId,
+      content: r.content || "",
+    })),
+    prioritySetting: args.prioritySetting,
+    aisNumber: args.aisNumber,
+    reasoningEffort: args.reasoningEffort,
+    webGroundingSetting: args.messageData?.webEnabled ?? true,
+    promptWordCount: args.promptWordCount,
+    gradingPromptVersion: args.gradingPromptVersion,
+    fetchTemplate: fetchOrchestrationPrompt,
+    logApiCost,
+    countWords,
+  };
 }
 
 /**
@@ -2159,6 +1798,25 @@ async function handleParallelQueries(
   // Extract txtEnabled toggle (default: false)
   const txtEnabled = messageData?.txtEnabled ?? false;
   logger.info("🏆 TxT mode status", {txtEnabled});
+
+  // 🎯 LEVEL 0 (instant judging) switches. Decided before any response
+  // arrives so progressive peer grading is not started when a decision-model
+  // panel will judge instead. Switch off: the turn runs as level 1.
+  const instantJudgingRequested =
+    messageData?.sendConfig?.instantJudging === true;
+  const judgingSwitches = await readSwitches(db);
+  const instantJudgingActive =
+    instantJudgingRequested && judgingSwitches.enabled;
+  if (instantJudgingRequested && !judgingSwitches.enabled) {
+    logger.info("Level 0 requested but system/instantJudging.enabled is " +
+      "off; running as level 1");
+    await db.collection("conversations").doc(conversationId)
+      .collection("messages").doc(userPromptMessageId)
+      .update({instantJudgingFallback: true})
+      .catch((error: unknown) => {
+        logger.error("Failed to mark instantJudgingFallback", {error});
+      });
+  }
 
   // 🧑 EXTRACT +HUMAN FEATURE DATA
   const plusHumanContent = messageData?.plusHumanContent;
@@ -2384,6 +2042,7 @@ async function handleParallelQueries(
       let usage: any;
       let costUSD: number;
       let elapsedTime: number;
+      let provider = "OpenRouter";
 
       if (isGoogleModel && webEnabled && googleApiKey) {
         // Route to direct Gemini API with native Google Search grounding
@@ -2393,7 +2052,7 @@ async function handleParallelQueries(
         });
 
         // 🔍 SAVE GEMINI API REQUEST (with tools field)
-        const geminiContents = conversationHistory.map((msg) => ({
+        const geminiContents = toChatMessages(conversationHistory).map((msg) => ({
           role: msg.role === "user" ? "user" : "model",
           parts: [{text: msg.content}],
         }));
@@ -2429,7 +2088,7 @@ async function handleParallelQueries(
         // 🎯 FIX: Use callGeminiWithFallback for proper same-model OpenRouter
         // retry before falling back to a different model
         const result = await callGeminiWithFallback({
-          messages: conversationHistory,
+          messages: toChatMessages(conversationHistory),
           tools: [{googleSearch: {}}],
           isCollabogradeRelated: true,
           userSelectedModel: modelId,
@@ -2466,6 +2125,7 @@ async function handleParallelQueries(
         usage = result.usage;
         costUSD = result.costUSD || 0;
         elapsedTime = Math.round((Date.now() - requestStartTime) / 1000);
+        provider = result.provider || "Gemini";
 
         logger.info("Gemini call succeeded", {
           modelId,
@@ -2634,6 +2294,7 @@ async function handleParallelQueries(
               responseTokens: responseData.usage?.completion_tokens || 0,
               promptTokens: responseData.usage?.prompt_tokens || 0,
               totalTokens: responseData.usage?.total_tokens || 0,
+              cachedTokens: extractCacheUsage(responseData.usage).cachedTokens,
               costUSD: responseData.costUSD,
               modelUsed: displayedModelId,
               actualModelId: actualModelId,
@@ -2674,6 +2335,9 @@ async function handleParallelQueries(
         openRouterModel: actualModelId,
         success: true,
         isAnonymous: isAnonymousPrompt,
+        callType: "response",
+        provider,
+        ...extractCacheUsage(responseData.usage),
       }).catch((error) => {
         logger.error("Failed to log API cost:", error);
       });
@@ -2690,7 +2354,8 @@ async function handleParallelQueries(
 
       // Trigger grading for this newly arrived response
       // SKIP progressive grading in TxT mode - we'll do batch grading later
-      if (arrivedResponses.length >= 2 && !txtEnabled) {
+      if (arrivedResponses.length >= 2 && !txtEnabled &&
+          !instantJudgingActive) {
         const newTasks = dispatchProgressiveGrading(
           arrivedResponses,
           gradingState,
@@ -3066,6 +2731,7 @@ async function handleParallelQueries(
                 responseTokens: responseData.usage?.completion_tokens || 0,
                 promptTokens: responseData.usage?.prompt_tokens || 0,
                 totalTokens: responseData.usage?.total_tokens || 0,
+                cachedTokens: extractCacheUsage(responseData.usage).cachedTokens,
                 costUSD: responseData.costUSD,
                 modelUsed: displayedModelId,
                 actualModelId: actualModelId,
@@ -3096,13 +2762,17 @@ async function handleParallelQueries(
             openRouterModel: actualModelId,
             success: true,
             isAnonymous: isAnonymousPrompt,
+            callType: "response",
+            provider: "OpenRouter",
+            ...extractCacheUsage(responseData.usage),
           }).catch((error) => {
             logger.error("Failed to log fallback cost:", error);
           });
 
           // Trigger grading if enough responses
           // SKIP progressive grading in TxT mode - we'll do batch grading later
-          if (arrivedResponses.length >= 2 && !txtEnabled) {
+          if (arrivedResponses.length >= 2 && !txtEnabled &&
+              !instantJudgingActive) {
             const newTasks = dispatchProgressiveGrading(
               arrivedResponses,
               gradingState,
@@ -3180,6 +2850,107 @@ async function handleParallelQueries(
 
   if (arrivedResponses.length === 0) {
     throw new Error("All parallel queries failed (including retries)");
+  }
+
+  // Shadow-mode run (below). Started in parallel with peer grading; it never
+  // rejects, and is awaited before this function returns (Cloud Run throttles
+  // the CPU once the invocation ends, which could cut a pending write short).
+  let shadowRun: Promise<void> = Promise.resolve();
+
+  // 🎯 LEVEL 0: a panel of decision models judges every response in one fast
+  // call each (logic lives in instantJudging.ts). When no eligible panel can
+  // be formed, the turn runs as level 1 (peer grading) instead.
+  if (instantJudgingActive) {
+    const judging = await runInstantJudging(
+      await buildJudgingTurn({
+        db,
+        openRouterApiKey,
+        conversationId,
+        userPromptMessageId,
+        isAnonymousPrompt,
+        messageData,
+        conversationHistory,
+        arrivedResponses,
+        prioritySetting,
+        aisNumber,
+        reasoningEffort,
+        promptWordCount,
+        gradingPromptVersion,
+      })
+    );
+    if (judging.ran) {
+      if (await checkCancellation(db, conversationId)) {
+        await handleCancellation(db, conversationId, "after instant judging");
+        return;
+      }
+      await db.collection("conversations")
+        .doc(conversationId)
+        .update({
+          processing: false,
+          lastProcessedAt: new Date(),
+          phase1Complete: true,
+        });
+      logger.info("✅ Phase 1 complete (generate + instant judging) - " +
+        "awaiting frontend synthesis trigger", {
+        panel: judging.panel,
+      });
+      try {
+        await checkSystemBalance(true);
+      } catch (err: any) {
+        logger.warn("Balance sync failed (instant judging)", {
+          error: err.message,
+        });
+      }
+      return;
+    }
+    // No eligible panel: run this turn as level 1. Progressive grading was
+    // skipped as responses arrived, so dispatch it now for all of them.
+    await db.collection("conversations").doc(conversationId)
+      .collection("messages").doc(userPromptMessageId)
+      .update({instantJudgingFallback: true})
+      .catch((error: unknown) => {
+        logger.error("Failed to mark instantJudgingFallback", {error});
+      });
+    if (arrivedResponses.length >= 2 && !txtEnabled) {
+      allGradingTasks.push(...dispatchProgressiveGrading(
+        arrivedResponses,
+        gradingState,
+        openRouterApiKey,
+        messageData,
+        modelCapabilities,
+        reasoningEffort,
+        conversationId,
+        db,
+        conversationHistory,
+        messageData.webEnabled ?? true,
+        txtEnabled,
+        fallbackPool,
+        selfgradeEnabled
+      ));
+    }
+  } else if (judgingSwitches.shadow && arrivedResponses.length >= 2) {
+    // 👤 SHADOW MODE: run the panel silently next to ordinary peer grading.
+    // Started here without waiting so it runs alongside peer grading, and it
+    // never throws: it must not delay or fail the real turn.
+    shadowRun = buildJudgingTurn({
+      db,
+      openRouterApiKey,
+      conversationId,
+      userPromptMessageId,
+      isAnonymousPrompt,
+      messageData,
+      conversationHistory,
+      arrivedResponses,
+      prioritySetting,
+      aisNumber,
+      reasoningEffort,
+      promptWordCount,
+      gradingPromptVersion,
+    }).then((turn) => runShadowJudging(turn)).catch((error: unknown) => {
+      logger.warn("Shadow instant judging could not start (ignored)", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   // Critical: Enforce collabograde principles for T>2
@@ -3343,6 +3114,7 @@ async function handleParallelQueries(
       logger.warn("Balance sync failed (T=1)", {error: err.message});
     }
 
+    await shadowRun;
     return; // Exit early for T=1
   }
 
@@ -3481,7 +3253,9 @@ async function handleParallelQueries(
           const peerIdx = result.candidateIndices[i]; // Peer index in matrix
           const rawGrade = extraction.grades[`candidate${i + 1}_grade`];
           const grade = String(rawGrade || "").trim().toUpperCase()
-            .replace(/^[*\-•>\s]+/, "");
+            .replace(/^[*\-•>\s]+/, "")
+            .replace(/[+-]$/, "")
+            .replace(/\/[A-F]$/, "");
 
           if (!validGrades.includes(grade)) {
             hasInvalidGrade = true;
@@ -3517,14 +3291,25 @@ async function handleParallelQueries(
 
       // Implement fallback grader logic
       if (gradingFallbackPool.length > 0) {
-        // Get the original task result to extract parameters
-        const originalResult = await task.catch(() => null);
+        // Get the original task's parameters. A task that threw (e.g. every
+        // API attempt failed) carries them on the error; before 2026-11 this
+        // read null and silently skipped both fallback graders.
+        const originalResult = await task.catch((taskError: any) =>
+          taskError?.gradingTaskContext ? {
+            graderIdx: taskError.gradingTaskContext.graderIdx,
+            candidateIndices: taskError.gradingTaskContext.peerIndices,
+          } : null
+        );
         if (originalResult &&
             originalResult.graderIdx !== undefined &&
             originalResult.candidateIndices) {
           const graderIdx = originalResult.graderIdx;
-          const candidateIndices = originalResult.originalCandidateIndices ||
-            originalResult.candidateIndices;
+          // Peers only: executeBatchGradingTask re-inserts the grader's own
+          // slot itself when self-grading applies.
+          const candidateIndices: number[] = (
+            originalResult.originalCandidateIndices ||
+            originalResult.candidateIndices
+          ).filter((idx: number) => idx !== graderIdx);
           const peerResponses = candidateIndices.map(
             (idx: number) => arrivedResponses[idx]
           );
@@ -3558,7 +3343,8 @@ async function handleParallelQueries(
                 modelId: fallbackModelId,
                 displayedModelId: fallbackModelId,
                 chipId: null,
-                content: "",
+                // The original grader's response fills its own candidate slot
+                content: arrivedResponses[graderIdx]?.content || "",
                 elapsedTime: 30,
               };
 
@@ -3625,7 +3411,9 @@ async function handleParallelQueries(
                   const peerIdx = fallbackResult.candidateIndices[i];
                   const rawGrade = extraction.grades[`candidate${i + 1}_grade`];
                   const grade = String(rawGrade || "").trim().toUpperCase()
-                    .replace(/^[*\-•>\s]+/, "");
+                    .replace(/^[*\-•>\s]+/, "")
+                    .replace(/[+-]$/, "")
+                    .replace(/\/[A-F]$/, "");
                   if (["A", "B", "C", "D", "F"].includes(grade)) {
                     extractedGrades[peerIdx] = grade;
                   }
@@ -3697,6 +3485,7 @@ async function handleParallelQueries(
   // 🛑 CHECK FOR CANCELLATION AFTER GRADING
   if (await checkCancellation(db, conversationId)) {
     await handleCancellation(db, conversationId, "after grading");
+    await shadowRun;
     return;
   }
 
@@ -3721,6 +3510,31 @@ async function handleParallelQueries(
     "Fetch conversation doc for userId"
   ) as any;
   const userId = conversationDoc.data()?.userId;
+
+  // Ledger entries for the grading calls (analytics; non-blocking).
+  for (const gradingResult of gradingResults) {
+    const meta = gradingResult?.metadata;
+    if (!meta) continue;
+    const graderDisplayed =
+      arrivedResponses[gradingResult.graderIdx]?.displayedModelId;
+    logApiCost({
+      conversationId,
+      modelId: graderDisplayed || meta.model || "unknown",
+      userId: userId || "unknown",
+      costUSD: meta.costUSD || 0,
+      promptTokens: meta.usage?.prompt_tokens || 0,
+      completionTokens: meta.usage?.completion_tokens || 0,
+      totalTokens: meta.usage?.total_tokens || 0,
+      openRouterModel: meta.model || "unknown",
+      success: true,
+      isAnonymous: isAnonymousPrompt,
+      callType: "grading",
+      provider: meta.provider || "OpenRouter",
+      ...extractCacheUsage(meta.usage),
+    }).catch((error) => {
+      logger.error("Failed to log grading cost:", error);
+    });
+  }
 
   logger.info("Embedding grades in messages", {
     responseCount: arrivedResponses.length,
@@ -3906,6 +3720,7 @@ async function handleParallelQueries(
           });
 
         // Exit early - frontend will resume via a separate callable
+        await shadowRun;
         return;
       } catch (error) {
         logger.error("❌ Failed to set TxT pause state", {error});
@@ -4007,7 +3822,10 @@ async function handleParallelQueries(
       completionTokens: synthesisResult.totalUsage.completion_tokens || 0,
       totalTokens: synthesisResult.totalUsage.total_tokens || 0,
       openRouterModel: "synthesis",
+
       success: true,
+      callType: "synthesis",
+      cachedTokens: synthesisResult.totalUsage.cached_tokens || 0,
     }).catch((error) => {
       logger.error("Failed to log synthesis cost:", error);
     });
@@ -4062,126 +3880,9 @@ async function handleParallelQueries(
     }
 
     // Return early - synthesis will be triggered separately by frontend
+    await shadowRun;
     return;
   }
-
-  // 💰 CREATE COST SUMMARY MESSAGE (after synthesis/ionoff response)
-  // Collect all costs from responses, grading, and extractions
-  const modelResponseCosts: Array<{model: string; cost: number}> = [];
-  const gradingCosts: Array<{model: string; cost: number}> = [];
-
-  // Collect model response costs
-  arrivedResponses.forEach((resp) => {
-    modelResponseCosts.push({
-      model: resp.modelId,
-      cost: resp.costUSD || 0,
-    });
-  });
-
-  // Collect grading and extraction costs from the grading results
-  gradingResults.forEach((result) => {
-    if (result && result.metadata) {
-      gradingCosts.push({
-        model: result.metadata.model,
-        cost: result.metadata.costUSD || 0,
-      });
-    }
-  });
-
-  // Note: Extraction costs are embedded in the grading flow
-  // We'll need to track them separately - for now, approximate
-
-  // Calculate totals
-  const modelResponseTotal = modelResponseCosts.reduce(
-    (sum, item) => sum + item.cost, 0
-  );
-  const gradingTotal = gradingCosts.reduce(
-    (sum, item) => sum + item.cost, 0
-  );
-  const grandTotal = modelResponseTotal + gradingTotal;
-
-  // Calculate total elapsed time and get synthesis time if available
-  const totalElapsedSeconds = Math.round((Date.now() - startTime) / 1000);
-  const synthesisTime = totalElapsedSeconds - queryPhaseTime - gradingPhaseTime;
-
-  // Build cost summary message
-  let costSummary = "💰 **Cost Breakdown for This Query**\n\n";
-  costSummary += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n";
-
-  costSummary += "**Model Responses** " +
-    `(${modelResponseCosts.length} calls):\n`;
-  modelResponseCosts.forEach((item) => {
-    costSummary += `  • ${item.model}: $${item.cost.toFixed(6)}\n`;
-  });
-  costSummary += `  Subtotal: $${modelResponseTotal.toFixed(6)}\n\n`;
-
-  costSummary += "**Grading Calls** " +
-    `(${gradingCosts.length} calls):\n`;
-  gradingCosts.forEach((item) => {
-    costSummary += `  • ${item.model}: $${item.cost.toFixed(6)}\n`;
-  });
-  costSummary += `  Subtotal: $${gradingTotal.toFixed(6)}\n\n`;
-
-  costSummary += "**Gemini Extractions** " +
-    `(${gradingCosts.length} calls):\n`;
-  costSummary += "  • google/gemini-2.0-flash-exp: " +
-    "$~0.000003 (included)\n\n";
-
-  costSummary += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
-  costSummary += `**Total Session Cost: $${grandTotal.toFixed(6)}**\n\n`;
-
-  // Time breakdown
-  costSummary += "⏱️ **Time Breakdown:**\n";
-  costSummary += `  • Query Phase: ${queryPhaseTime}s\n`;
-  costSummary += `  • Grading Phase: ${gradingPhaseTime}s\n`;
-  if (synthesisTime > 0) {
-    costSummary += `  • Synthesis Phase: ${synthesisTime}s\n`;
-  }
-  costSummary += `  • **Total: ${totalElapsedSeconds}s**\n\n`;
-
-  costSummary += "_Costs reported directly from OpenRouter API_";
-
-  // Save cost summary as a message from ionoff
-  await db.collection("conversations")
-    .doc(conversationId)
-    .collection("messages")
-    .add({
-      role: "assistant",
-      content: costSummary,
-      timestamp: new Date(),
-      costUSD: grandTotal,
-      isSynthesized: false,
-      modelUsed: "ionoff",
-      isCostSummary: true,
-    });
-
-  logger.info("💰 Cost summary saved", {
-    modelResponseTotal,
-    gradingTotal,
-    grandTotal,
-  });
-
-  // 💾 WRITE DETAILED COST DATA TO conversationCosts COLLECTION
-  await writeConversationCosts(
-    db,
-    conversationId,
-    arrivedResponses,
-    gradingResults,
-    queryPhaseTime,
-    gradingPhaseTime,
-    synthesisTime,
-    totalElapsedSeconds,
-    modelResponseTotal,
-    gradingTotal,
-    grandTotal,
-    messageData,
-    userPromptMessageId,
-    promptWordCount,
-    aisNumber,
-    prioritySetting,
-    reasoningEffort,
-    synthesisResult
-  );
 
   // 🔍 TRIGGER SELF-EVALUATION (after peer grading/cost summary)
   // Run for all ais > 1, independent of prioritization setting
@@ -4216,6 +3917,7 @@ async function handleParallelQueries(
       // 🛑 CHECK FOR CANCELLATION BEFORE SELF-EVAL
       if (await checkCancellation(db, conversationId)) {
         await handleCancellation(db, conversationId, "before self-evaluation");
+        await shadowRun;
         return;
       }
 
@@ -4441,6 +4143,7 @@ async function handleParallelQueries(
   } catch (err: any) {
     logger.warn("Balance sync failed (T>1)", {error: err.message});
   }
+  await shadowRun;
 }
 
 /**
@@ -5075,6 +4778,7 @@ async function performResponseSynthesis(
   // 💾 SAVE ALL SYNTHESIS VARIANTS TO FIRESTORE
   const synthesisApiCalls: any[] = [];
   let totalPromptTokens = 0;
+  let totalCachedTokens = 0;
   let totalCompletionTokens = 0;
   let totalCost = 0;
   let ionoffEqualsResult: any = null;
@@ -5101,6 +4805,7 @@ async function performResponseSynthesis(
       });
 
       totalPromptTokens += (synthesisResponse.usage.prompt_tokens || 0);
+      totalCachedTokens += extractCacheUsage(synthesisResponse.usage).cachedTokens;
       totalCompletionTokens += (synthesisResponse.usage.completion_tokens || 0);
       totalCost += (synthesisResponse.costUSD || 0);
 
@@ -5230,6 +4935,7 @@ async function performResponseSynthesis(
         prompt_tokens: totalPromptTokens,
         completion_tokens: totalCompletionTokens,
         total_tokens: totalPromptTokens + totalCompletionTokens,
+        cached_tokens: totalCachedTokens,
       },
       totalCost,
       elapsedSeconds: totalElapsedTime,
@@ -5245,6 +4951,7 @@ async function performResponseSynthesis(
           prompt_tokens: totalPromptTokens,
           completion_tokens: totalCompletionTokens,
           total_tokens: totalPromptTokens + totalCompletionTokens,
+          cached_tokens: totalCachedTokens,
         },
         costUSD: totalCost,
         elapsedSeconds: totalElapsedTime,
@@ -5287,6 +4994,7 @@ async function performResponseSynthesis(
       prompt_tokens: totalPromptTokens,
       completion_tokens: totalCompletionTokens,
       total_tokens: totalPromptTokens + totalCompletionTokens,
+      cached_tokens: totalCachedTokens,
     },
     totalCost,
     elapsedSeconds: totalElapsedTime,
@@ -5687,6 +5395,8 @@ async function performSelfEvaluation(
         model: modelId, // Use base model ID without suffixes
         messages: [{role: "user", content: selfEvalPrompt}],
         // Capture reasoning tokens (we pay for them!)
+        // Request usage accounting for authoritative cost.
+        usage: {include: true},
       };
 
       // Save grading API call message with JSON body
@@ -5750,7 +5460,9 @@ async function performSelfEvaluation(
           modelIndex: index,
           gradingResponse,
           usage: data.usage || {},
-          costUSD: parseFloat(data.usage?.total_cost || "0"),
+          costUSD: parseFloat(
+            (data.usage?.cost ?? data.usage?.total_cost ?? 0).toString()
+          ) || 0,
           apiRequestBody: requestBody,
         };
       } catch (error) {
@@ -5776,6 +5488,27 @@ async function performSelfEvaluation(
   });
 
   const selfEvalResults = await Promise.all(selfEvalGradingCalls);
+
+  // Ledger entries for the self-eval grading calls (analytics; non-blocking).
+  for (const result of selfEvalResults) {
+    if (!result?.usage || !result.usage.prompt_tokens) continue;
+    logApiCost({
+      conversationId,
+      modelId: result.modelId,
+      userId: userId || "unknown",
+      costUSD: result.costUSD || 0,
+      promptTokens: result.usage.prompt_tokens || 0,
+      completionTokens: result.usage.completion_tokens || 0,
+      totalTokens: result.usage.total_tokens || 0,
+      openRouterModel: result.modelId,
+      success: true,
+      callType: "selfEval",
+      provider: "OpenRouter",
+      ...extractCacheUsage(result.usage),
+    }).catch((error) => {
+      logger.error("Failed to log self-eval cost:", error);
+    });
+  }
 
   logger.info("✅ Promise.all resolved!", {
     resultCount: selfEvalResults.length,
@@ -6236,23 +5969,11 @@ function buildSynthesisPromptFromTemplate(
   currentPrompt: string,
   rankedCandidates: Array<{ id: string; response: string }>
 ): string {
-  // Build context block from conversation history
-  let contextBlock = "<context>\n";
-
-  // Add previous conversation history (excluding current prompt)
-  const historyWithoutCurrent = conversationHistory.slice(0, -1);
-  historyWithoutCurrent.forEach((msg) => {
-    if (msg.role === "user") {
-      contextBlock += `<prompt>\n${msg.content}\n</prompt>\n`;
-    } else {
-      contextBlock += `<response>\n${msg.content}\n</response>\n`;
-    }
-  });
-
-  // Add current prompt being responded to
-  contextBlock += `<current prompt>\n${currentPrompt}\n</current prompt>\n`;
-  contextBlock += "<response>\ncandidate\n</response>\n";
-  contextBlock += "</context>\n\n";
+  // Context block: prior history (current prompt excluded) + current prompt.
+  const contextBlock = buildContextBlock(
+    conversationHistory.slice(0, -1),
+    currentPrompt
+  );
 
   const structuredData = {
     ranked_candidates: rankedCandidates,
@@ -6426,6 +6147,8 @@ async function callMasterEditor(
         messages: messages,
         stream: false,
         // Capture reasoning tokens (we pay for them!)
+        // Request usage accounting for authoritative cost.
+        usage: {include: true},
       };
 
       // 🔍 SAVE RAW SYNTHESIS API REQUEST (OpenRouter)
@@ -6913,6 +6636,27 @@ function dispatchFinalCleanup(
 }
 
 /**
+ * Connection pool for grading calls: no keep-alive (a fresh TLS connection per
+ * call) and no agent idle timeout. The request timeout is set per call.
+ */
+const gradingHttpsAgent = new https.Agent({keepAlive: false});
+
+/**
+ * Whether an axios error is a dropped connection with no HTTP response
+ * (socket hang up, ECONNRESET, ETIMEDOUT), as opposed to an HTTP error,
+ * a cancellation, or our own request timeout.
+ * @param {unknown} error - Error thrown by axios
+ * @return {boolean} True when retrying the same request is reasonable
+ */
+function isTransientNetworkError(error: unknown): boolean {
+  const e = error as {response?: unknown; code?: string; message?: string};
+  if (!e || e.response) return false;
+  if (e.code === "ERR_CANCELED" || e.code === "ECONNABORTED") return false;
+  return ["ECONNRESET", "ETIMEDOUT", "EPIPE", "ECONNREFUSED", "EAI_AGAIN"]
+    .includes(e.code || "") || /socket hang up/i.test(e.message || "");
+}
+
+/**
  * Make a single OpenRouter grading API call
  * @param {string} modelId - Model ID to call
  * @param {any[]} messages - Messages for grading
@@ -6948,6 +6692,8 @@ async function makeGradingApiCall(
     model: targetModelId,
     messages: messages,
     stream: false,
+    // Request usage accounting for authoritative cost (see buildRequestBody).
+    usage: {include: true},
   };
   if (reasoningEffort === "high") {
     requestBody.reasoning = {effort: "high"};
@@ -6956,20 +6702,44 @@ async function makeGradingApiCall(
   }
 
   try {
-    const response = await axios.post(
-      "https://openrouter.ai/api/v1/chat/completions",
-      requestBody,
-      {
-        headers: {
-          "Authorization": `Bearer ${openRouterApiKey}`,
-          "Content-Type": "application/json",
-          "HTTP-Referer": "https://ionoff.app",
-          "X-Title": "ionoff",
-        },
-        signal: signal,
-        // No timeout here - we use AbortController
+    // Since 2026-11-06 grading calls (only these) intermittently died with
+    // "socket hang up" exactly 5 s after starting: OpenRouter's :online web
+    // search keeps the connection silent for 4-8 s on long grading prompts,
+    // and this was the one OpenRouter call with no axios timeout, so the
+    // socket kept the default agent's 5 s idle timeout. Same 10-minute
+    // timeout as response/synthesis calls, a fresh connection per call, and
+    // one retry when the connection drops before any HTTP response.
+    let response;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        response = await axios.post(
+          "https://openrouter.ai/api/v1/chat/completions",
+          requestBody,
+          {
+            headers: {
+              "Authorization": `Bearer ${openRouterApiKey}`,
+              "Content-Type": "application/json",
+              "HTTP-Referer": "https://ionoff.app",
+              "X-Title": "ionoff",
+            },
+            signal: signal,
+            timeout: 600000,
+            httpsAgent: gradingHttpsAgent,
+          }
+        );
+        break;
+      } catch (error) {
+        if (attempt >= 2 || signal?.aborted || !isTransientNetworkError(error)) {
+          throw error;
+        }
+        logger.warn("Grading call dropped before a response; retrying once", {
+          modelId: targetModelId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (signal?.aborted) throw error;
       }
-    );
+    }
 
     const content = response.data?.choices?.[0]?.message?.content;
     if (!content || content.trim().length === 0) {
@@ -6982,15 +6752,26 @@ async function makeGradingApiCall(
       };
     }
 
-    // Calculate cost
+    // Calculate cost — prefer OpenRouter's authoritative usage.cost
+    // (populated because we send usage:{include:true}). Fall back to the
+    // legacy total_cost field, then to a rough per-token estimate as a last
+    // resort (logged so gaps are visible in analytics).
     const usage = response.data?.usage || {};
     let costUSD = 0;
-    if (response.data?.usage?.total_cost) {
-      costUSD = response.data.usage.total_cost;
+    const reportedCost = usage.cost ?? usage.total_cost;
+    if (reportedCost !== undefined && reportedCost !== null) {
+      costUSD = typeof reportedCost === "number" ?
+        reportedCost : parseFloat(reportedCost) || 0;
     } else {
       const promptTokens = usage.prompt_tokens || 0;
       const completionTokens = usage.completion_tokens || 0;
       costUSD = promptTokens * 0.000002 + completionTokens * 0.000006;
+      logger.warn("Grading call missing usage.cost; using estimate", {
+        modelId: targetModelId,
+        promptTokens,
+        completionTokens,
+        estimatedCostUSD: costUSD,
+      });
     }
 
     return {
@@ -7415,6 +7196,7 @@ async function executeBatchGradingTask(
     let requestBody: any;
     let actualModel: string;
     let usedFallback = false;
+    let provider = "OpenRouter";
 
     if (isGoogleModel && graderWebEnabled && googleApiKey) {
       // Use centralized fallback for user-selected Gemini model
@@ -7503,6 +7285,7 @@ async function executeBatchGradingTask(
       gradingCostUSD = result.costUSD || 0;
       requestElapsedTime = Math.round((Date.now() - requestStartTime) / 1000);
       actualModel = result.modelUsed || grader.modelId;
+      provider = result.provider || "Gemini";
       // Gemini fallback doesn't track usedFallback flag yet
       usedFallback = false;
 
@@ -7648,8 +7431,10 @@ async function executeBatchGradingTask(
         prompt_tokens: usage.prompt_tokens || 0,
         completion_tokens: usage.completion_tokens || 0,
         total_tokens: usage.total_tokens || 0,
+        cached_tokens: extractCacheUsage(usage).cachedTokens,
       },
       costUSD: gradingCostUSD,
+      provider,
       candidateIndices: allIndices, // Peers only (T>2) or peers+self (T=2)
       selfCandidateNum: selfCandidateNum, // 0 for T>2, 1-2 for T=2
     };
@@ -7721,6 +7506,10 @@ async function executeBatchGradingTask(
       });
     }
 
+    // Let the caller's fallback-grader logic know what this task was
+    if (error && typeof error === "object") {
+      (error as any).gradingTaskContext = {graderIdx, peerIndices};
+    }
     throw error;
   }
 }
@@ -7803,8 +7592,14 @@ async function extractGradesWithGemini(
           };
         }
 
-        // Normalize: trim whitespace and uppercase
-        const normalizedGrade = rawGrade.trim().toUpperCase();
+        // Normalize: trim whitespace, uppercase, and clean modifiers.
+        // Models sometimes return "B-", "A+", "B/C" etc. despite the
+        // grading prompt requesting only A/B/C/D/F. Strip +/- suffixes
+        // and slash-grade suffixes to recover the base letter rather
+        // than rejecting an otherwise valid grading response.
+        const normalizedGrade = rawGrade.trim().toUpperCase()
+          .replace(/[+-]$/, "")
+          .replace(/\/[A-F]$/, "");
 
         // Validate against allowed set
         if (!validGrades.includes(normalizedGrade)) {
@@ -8064,23 +7859,11 @@ async function buildBatchGradingPrompt(
   currentPrompt: string,
   candidateContents: string[]
 ): Promise<string> {
-  // Build context block from conversation history
-  let contextBlock = "<context>\n";
-
-  // Add previous conversation history (excluding current prompt)
-  const historyWithoutCurrent = conversationHistory.slice(0, -1);
-  historyWithoutCurrent.forEach((msg) => {
-    if (msg.role === "user") {
-      contextBlock += `<prompt>\n${msg.content}\n</prompt>\n`;
-    } else {
-      contextBlock += `<response>\n${msg.content}\n</response>\n`;
-    }
-  });
-
-  // Add current prompt being evaluated
-  contextBlock += `<current prompt>\n${currentPrompt}\n</current prompt>\n`;
-  contextBlock += "<response>\ncandidate\n</response>\n";
-  contextBlock += "</context>\n\n";
+  // Context block: prior history (current prompt excluded) + current prompt.
+  const contextBlock = buildContextBlock(
+    conversationHistory.slice(0, -1),
+    currentPrompt
+  );
 
   // Build candidates array for JSON (only this stays as JSON)
   // Trim whitespace and validate content to prevent empty candidates
@@ -8325,6 +8108,8 @@ async function executeT2SelfGradingTask(
         messages: messages,
         stream: false,
         // Capture reasoning tokens (we pay for them!)
+        // Request usage accounting for authoritative cost.
+        usage: {include: true},
       };
 
       // 🔍 SAVE RAW T=2 GRADING API REQUEST
@@ -8709,9 +8494,12 @@ async function buildRequestBody(
   // fetchConversationHistory is called AFTER current message is saved
   const requestBody: any = {
     model: targetModelId, // May include :online suffix for web grounding
-    messages: conversationHistory,
+    messages: toChatMessages(conversationHistory),
     stream: false,
     // NOT excluding reasoning - capture all tokens we pay for
+    // Request usage accounting so OpenRouter returns the authoritative
+    // usage.cost (includes :online web surcharges) instead of omitting it.
+    usage: {include: true},
   };
 
   // Add reasoning_effort parameter based on frontend-parsed value
@@ -8826,6 +8614,68 @@ export const getTopModels = onHttpRequest(async (req, res) => {
  * @param {any} db - Firestore database instance (optional)
  * @return {Promise<boolean>} True if model works, false otherwise
  */
+/**
+ * Fetch every model from the Artificial Analysis V2 language-model API.
+ *
+ * The legacy /api/v2/data/llms/models endpoint was retired on 2026-11-04
+ * (it now returns 410), which silently froze the intelligence, balanced and
+ * speed rosters. The replacement free-tier endpoint is paginated (200 per
+ * page) and moves speed into performance_v3, so this helper walks every page
+ * and flattens each model back into the legacy shape the roster code reads:
+ * top-level median_output_tokens_per_second / median_time_to_first_token_seconds
+ * and pricing.price_1m_blended_3_to_1. The deprecated `performance` block goes
+ * null on 2026-12-10, so performance_v3 is preferred and `performance` is
+ * only a fallback. Free tier: 100 requests per 24 h; each call here uses one
+ * request per page (about 4 today).
+ * @param {string} aaKey - Artificial Analysis API key
+ * @return {Promise<any[]>} All models, normalized to the legacy field names
+ */
+async function fetchAllAAModels(aaKey: string): Promise<any[]> {
+  const MAX_PAGES = 20;
+  const models: any[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const response = await axios.get(
+      "https://artificialanalysis.ai/api/v2/language/models/free",
+      {
+        headers: {"x-api-key": aaKey},
+        params: {page},
+        timeout: 60000,
+      }
+    );
+    const pageData = Array.isArray(response.data?.data) ?
+      response.data.data : [];
+    models.push(...pageData);
+    if (!response.data?.pagination?.has_more || pageData.length === 0) break;
+  }
+
+  const num = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+
+  return models.map((m: any) => {
+    const v3 = m.performance_v3 || {};
+    const legacy = m.performance || {};
+    const pricing = {...(m.pricing || {})};
+    const input = num(pricing.price_1m_input_tokens);
+    const output = num(pricing.price_1m_output_tokens);
+    if (num(pricing.price_1m_blended_3_to_1) === null &&
+        input !== null && output !== null) {
+      pricing.price_1m_blended_3_to_1 = (3 * input + output) / 4;
+    }
+    return {
+      ...m,
+      model_creator: m.model_creator || {name: "Unknown"},
+      evaluations: m.evaluations || {},
+      pricing,
+      median_output_tokens_per_second:
+        num(v3.mean_output_tokens_per_second) ??
+        num(legacy.median_output_tokens_per_second),
+      median_time_to_first_token_seconds:
+        num(v3.mean_time_to_first_token_seconds) ??
+        num(legacy.median_time_to_first_token_seconds),
+    };
+  });
+}
+
 /**
  * Check cache for existing AA -> OpenRouter match
  * @param {any} db - Firestore database instance
@@ -9304,12 +9154,7 @@ async function populateAllMatchesLogic(resetMode = false) {
 
     // Fetch ALL models from Artificial Analysis
     logger.info("Fetching all models from Artificial Analysis API");
-    const aaResponse = await axios.get(
-      "https://artificialanalysis.ai/api/v2/data/llms/models",
-      {headers: {"x-api-key": aaKey}}
-    );
-
-    const allAAModels = aaResponse.data.data || [];
+    const allAAModels = await fetchAllAAModels(aaKey);
     logger.info(
       `Retrieved ${allAAModels.length} models from Artificial Analysis`
     );
@@ -9740,12 +9585,7 @@ async function updateCacheWithCostData() {
 
     // Fetch all AA models with pricing
     logger.info("Fetching all models from Artificial Analysis API");
-    const aaResponse = await axios.get(
-      "https://artificialanalysis.ai/api/v2/data/llms/models",
-      {headers: {"x-api-key": aaKey}}
-    );
-
-    const allAAModels = aaResponse.data.data || [];
+    const allAAModels = await fetchAllAAModels(aaKey);
     logger.info(`Retrieved ${allAAModels.length} models from AA`);
 
     // Create lookup map: aaModelId -> pricing data
@@ -9834,7 +9674,11 @@ async function updateCacheWithCostData() {
 
 // Export trigger for manual execution
 export const triggerUpdateCacheCost = onHttpRequest(
-  {timeoutSeconds: 300, memory: "512MiB"},
+  {
+    timeoutSeconds: 300,
+    memory: "512MiB",
+    secrets: ["ARTIFICIAL_ANALYSIS_API_KEY"],
+  },
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "GET, POST");
@@ -9953,12 +9797,7 @@ async function retryRateLimitedMatchesLogic() {
     logger.info("🔐 retryRateLimitedMatchesLogic using daily-lists system key");
 
     logger.info("Fetching all AA models");
-    const aaResponse = await axios.get(
-      "https://artificialanalysis.ai/api/v2/data/llms/models",
-      {headers: {"x-api-key": aaKey}}
-    );
-
-    const allAAModels = aaResponse.data.data || [];
+    const allAAModels = await fetchAllAAModels(aaKey);
     logger.info(`Retrieved ${allAAModels.length} models from AA`);
 
     // Helper function to normalize cache key (same logic as getCachedMatch)
@@ -10280,7 +10119,11 @@ async function retryRateLimitedMatchesLogic() {
 
 // Manual trigger for retrying rate-limited matches
 export const triggerRetryRateLimitedMatches = onHttpRequest(
-  {timeoutSeconds: 600, memory: "512MiB"},
+  {
+    timeoutSeconds: 600,
+    memory: "512MiB",
+    secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"],
+  },
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "GET, POST");
@@ -10304,7 +10147,7 @@ export const triggerRetryRateLimitedMatches = onHttpRequest(
 
 // Manual trigger for match population (supports reset mode)
 export const triggerPopulateAllMatches = onHttpRequest(
-  {timeoutSeconds: 600, memory: "512MiB", secrets: ["GOOGLE_API_KEY"]}, // Longer timeout for bulk operation
+  {timeoutSeconds: 600, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]}, // Longer timeout for bulk operation
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "GET, POST");
@@ -10341,7 +10184,7 @@ export const matchNewAAModelsDaily = onSchedule(
     schedule: "every day 02:00",
     timeoutSeconds: 600,
     memory: "512MiB",
-    secrets: ["GOOGLE_API_KEY"],
+    secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"],
   },
   async () => {
     logger.info("Running scheduled AA-OpenRouter matching (incremental mode)");
@@ -10809,9 +10652,7 @@ async function updateTopModelsLogic() {
     const db = getFirestore();
 
     // Get API keys
-    const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY ||
-      process.env.REACT_APP_ARTIFICIAL_ANALYSIS_API_KEY ||
-      "your-artificial-analysis-api-key";
+    const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY;
 
     // 🔐 EUMPWU: Use daily-lists system key for scheduled operations
     const orKey = await getSystemFunctionalityKey("daily-lists");
@@ -10828,12 +10669,7 @@ async function updateTopModelsLogic() {
 
     // Fetch models from Artificial Analysis
     logger.info("Fetching models from Artificial Analysis API");
-    const aaResponse = await axios.get(
-      "https://artificialanalysis.ai/api/v2/data/llms/models",
-      {headers: {"x-api-key": aaKey}}
-    );
-
-    const models = aaResponse.data.data;
+    const models = await fetchAllAAModels(aaKey);
     logger.info(`Retrieved ${models.length} models from Artificial Analysis`);
 
     // Fetch available models from OpenRouter
@@ -11176,7 +11012,7 @@ async function updateTopModelsLogic() {
 export const updateTopModelsDaily = onSchedule(
   {
     schedule: "every day 00:00",
-    secrets: ["GOOGLE_API_KEY"], // OPENROUTER from Firestore daily-lists key
+    secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"], // OPENROUTER from Firestore daily-lists key
     timeoutSeconds: 900,
   },
   async () => {
@@ -11186,7 +11022,7 @@ export const updateTopModelsDaily = onSchedule(
 
 // Manual trigger for updating top models (for testing/initialization)
 export const triggerUpdateTopModels = onHttpRequest(
-  {timeoutSeconds: 900, memory: "512MiB", secrets: ["GOOGLE_API_KEY"]}, // 15 min for batch matching
+  {timeoutSeconds: 900, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]}, // 15 min for batch matching
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "GET, POST");
@@ -11617,9 +11453,7 @@ async function updateSpeedyModelsLogic() {
     const db = getFirestore();
 
     // Get API keys
-    const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY ||
-      process.env.REACT_APP_ARTIFICIAL_ANALYSIS_API_KEY ||
-      "your-artificial-analysis-api-key";
+    const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY;
 
     // 🔐 EUMPWU: Use daily-lists system key for scheduled operations
     const orKey = await getSystemFunctionalityKey("daily-lists");
@@ -11636,12 +11470,7 @@ async function updateSpeedyModelsLogic() {
 
     // Fetch models from Artificial Analysis
     logger.info("Fetching models from Artificial Analysis API");
-    const aaResponse = await axios.get(
-      "https://artificialanalysis.ai/api/v2/data/llms/models",
-      {headers: {"x-api-key": aaKey}}
-    );
-
-    const models = aaResponse.data.data;
+    const models = await fetchAllAAModels(aaKey);
     logger.info(`Retrieved ${models.length} models from Artificial Analysis`);
 
     // Fetch available models from OpenRouter
@@ -11969,7 +11798,7 @@ async function updateSpeedyModelsLogic() {
 export const updateSpeedyModelsDaily = onSchedule(
   {
     schedule: "every day 00:30",
-    secrets: ["GOOGLE_API_KEY"], // OPENROUTER from Firestore daily-lists key
+    secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"], // OPENROUTER from Firestore daily-lists key
     timeoutSeconds: 540,
   },
   async () => {
@@ -11978,7 +11807,7 @@ export const updateSpeedyModelsDaily = onSchedule(
 );
 // Manual trigger for updating speedy models
 export const triggerUpdateSpeedyModels = onHttpRequest(
-  {timeoutSeconds: 540, memory: "512MiB", secrets: ["GOOGLE_API_KEY"]},
+  {timeoutSeconds: 540, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "GET, POST");
@@ -12013,9 +11842,7 @@ async function updateBalancedModelsLogic() {
     const db = getFirestore();
 
     // Get API keys
-    const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY ||
-      process.env.REACT_APP_ARTIFICIAL_ANALYSIS_API_KEY ||
-      "your-artificial-analysis-api-key";
+    const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY;
 
     // 🔐 EUMPWU: Use daily-lists system key for scheduled operations
     const orKey = await getSystemFunctionalityKey("daily-lists");
@@ -12032,12 +11859,7 @@ async function updateBalancedModelsLogic() {
 
     // Fetch models from Artificial Analysis
     logger.info("Fetching models from Artificial Analysis API");
-    const aaResponse = await axios.get(
-      "https://artificialanalysis.ai/api/v2/data/llms/models",
-      {headers: {"x-api-key": aaKey}}
-    );
-
-    const models = aaResponse.data.data;
+    const models = await fetchAllAAModels(aaKey);
     logger.info(`Retrieved ${models.length} models from Artificial Analysis`);
 
     // Fetch available models from OpenRouter
@@ -12443,7 +12265,7 @@ async function updateBalancedModelsLogic() {
 export const updateBalancedModelsDaily = onSchedule(
   {
     schedule: "every day 00:15",
-    secrets: ["GOOGLE_API_KEY"], // OPENROUTER from Firestore daily-lists key
+    secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"], // OPENROUTER from Firestore daily-lists key
     timeoutSeconds: 540,
   },
   async () => {
@@ -12453,7 +12275,7 @@ export const updateBalancedModelsDaily = onSchedule(
 
 // Manual trigger for updating balanced models
 export const triggerUpdateBalancedModels = onHttpRequest(
-  {timeoutSeconds: 900, memory: "512MiB", secrets: ["GOOGLE_API_KEY"]}, // 15 min for batch matching
+  {timeoutSeconds: 900, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]}, // 15 min for batch matching
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "GET, POST");
@@ -13523,10 +13345,12 @@ export const batchAggregateGrades = onCall(
         "Fetch grades for batch aggregation"
       ) as any;
 
+      // Level 0 decision-judge grades never feed an aggregate. Filtered here
+      // rather than in the query so no new index is needed.
       const grades = gradesSnapshot.docs.map((doc: any) => ({
         id: doc.id,
         ...doc.data(),
-      }));
+      })).filter((g: any) => g.judgeType !== "decision");
 
       logger.info("Fetched grades for aggregation", {
         conversationId,
@@ -14423,55 +14247,65 @@ export const triggerSynthesis = onCall(
       .doc(`synthesis-${userPromptMessageId}`);
 
     try {
-      const lockDoc = await lockRef.get();
-      if (lockDoc.exists) {
-        const lockData = lockDoc.data();
-        const lockTime = lockData?.timestamp?.toDate() || new Date(0);
-        const timeSinceLock = Date.now() - lockTime.getTime();
-        const lockStatus = lockData?.status;
-
-        // If lock is completed, allow the call (synthesis already done)
-        if (lockStatus === "completed") {
-          logger.info(
-            "⏭️ Synthesis already completed, skipping duplicate call",
-            {
-              conversationId,
-              userPromptMessageId,
-              timeSinceLockMs: timeSinceLock,
-            }
-          );
-          return {
-            success: true,
-            message: "Synthesis already completed",
-            existing: true,
-          };
+      // Check and claim in ONE transaction. A separate get() then set() let
+      // two devices that both saw the last grade arrive each read "no lock"
+      // and both synthesize (2026-11-10, 23 ms apart after a cold start).
+      // A "failed" lock is claimable at once so a failed synthesis can retry.
+      const lockDecision = await db.runTransaction(async (tx) => {
+        const lockDoc = await tx.get(lockRef);
+        if (lockDoc.exists) {
+          const lockData = lockDoc.data();
+          const lockTime = lockData?.timestamp?.toDate() || new Date(0);
+          const timeSinceLock = Date.now() - lockTime.getTime();
+          const lockStatus = lockData?.status;
+          if (lockStatus === "completed") {
+            return {action: "completed" as const, timeSinceLock, lockStatus};
+          }
+          // In progress and less than 10 minutes old: block
+          if (lockStatus !== "failed" && timeSinceLock < 600000) {
+            return {action: "in-progress" as const, timeSinceLock, lockStatus};
+          }
         }
+        tx.set(lockRef, {
+          timestamp: new Date(),
+          status: "in-progress",
+          userId,
+        });
+        return {action: "acquired" as const};
+      });
 
-        // If lock is in-progress and less than 10 minutes old, block
-        if (timeSinceLock < 600000) {
-          logger.warn(
-            "⏭️ Synthesis in progress, skipping duplicate call",
-            {
-              conversationId,
-              userPromptMessageId,
-              lockStatus,
-              timeSinceLockMs: timeSinceLock,
-            }
-          );
-          return {
-            success: false,
-            message: "Synthesis already in progress",
-            existing: true,
-          };
-        }
+      if (lockDecision.action === "completed") {
+        logger.info(
+          "⏭️ Synthesis already completed, skipping duplicate call",
+          {
+            conversationId,
+            userPromptMessageId,
+            timeSinceLockMs: lockDecision.timeSinceLock,
+          }
+        );
+        return {
+          success: true,
+          message: "Synthesis already completed",
+          existing: true,
+        };
       }
 
-      // Create lock to prevent concurrent execution
-      await lockRef.set({
-        timestamp: new Date(),
-        status: "in-progress",
-        userId,
-      });
+      if (lockDecision.action === "in-progress") {
+        logger.warn(
+          "⏭️ Synthesis in progress, skipping duplicate call",
+          {
+            conversationId,
+            userPromptMessageId,
+            lockStatus: lockDecision.lockStatus,
+            timeSinceLockMs: lockDecision.timeSinceLock,
+          }
+        );
+        return {
+          success: false,
+          message: "Synthesis already in progress",
+          existing: true,
+        };
+      }
 
       logger.info("🔒 Synthesis lock acquired", {
         conversationId,
@@ -14872,8 +14706,28 @@ export const triggerSynthesis = onCall(
         modelUsed: aiResponses[0]?.displayedModelId,
       });
 
-      // Perform synthesis using client-provided data
-      logger.info("Starting synthesis with client-provided data");
+      // History comes from the server-side builder so synthesis sees the
+      // same pinned, compacted prefix the response and grading calls saw.
+      // The client copy is only a fallback.
+      let synthesisHistory: Array<{role: string; content: string}> =
+        conversationHistory || [];
+      try {
+        synthesisHistory = await fetchConversationHistory(conversationId, db, {
+          currentUserPromptId: userPromptMessageId,
+          compaction: "read",
+          userId,
+        });
+      } catch (historyError) {
+        logger.warn("Synthesis: server history failed, using client copy", {
+          conversationId,
+          error: historyError instanceof Error ?
+            historyError.message : String(historyError),
+        });
+      }
+      logger.info("Starting synthesis", {
+        clientHistoryLength: (conversationHistory || []).length,
+        serverHistoryLength: synthesisHistory.length,
+      });
       const synthesisResult = await performResponseSynthesis(
         aiResponses, // Already ranked by client
         messageData,
@@ -14881,7 +14735,7 @@ export const triggerSynthesis = onCall(
         reasoningEffort || "default",
         conversationId,
         db,
-        conversationHistory || [],
+        synthesisHistory,
         gradingPromptVersion,
         userPromptMessageId // 🎯 Pass for linking synthesis messages to prompts
       );
@@ -14932,7 +14786,10 @@ export const triggerSynthesis = onCall(
         completionTokens: synthesisResult.totalUsage.completion_tokens || 0,
         totalTokens: synthesisResult.totalUsage.total_tokens || 0,
         openRouterModel: "synthesis",
+
         success: true,
+        callType: "synthesis",
+        cachedTokens: synthesisResult.totalUsage.cached_tokens || 0,
       }).catch((error) => {
         logger.error("Failed to log synthesis cost:", error);
       });
@@ -15818,6 +15675,11 @@ export const checkUserBalanceEndpoint = onCall(
       const jubileeMode = await isJubileeModeEnabled();
       if (jubileeMode) {
         logger.info("🎉 JubileeMode: Allowing prompt without balance check");
+        const dbJ = getFirestore();
+        const sysJ = (await dbJ.doc("system/accounting").get()).data();
+        const remJ = sysJ?.openRouterManagementRemaining;
+        const delJ = sysJ?.openRouterManagementDelta;
+        const tsJ = sysJ?.openRouterManagementUpdatedAt;
         return {
           success: true,
           canSend: true,
@@ -15831,6 +15693,12 @@ export const checkUserBalanceEndpoint = onCall(
           totalOpenRouterCosts: 0,
           message: "Demo mode - all prompts allowed",
           jubileeMode: true,
+          openRouterManagementRemaining:
+            typeof remJ === "number" ? remJ : null,
+          openRouterManagementDelta:
+            typeof delJ === "number" ? delJ : null,
+          openRouterManagementUpdatedAt:
+            tsJ?.toDate ? tsJ.toDate().toISOString() : null,
         };
       }
 
@@ -15839,6 +15707,11 @@ export const checkUserBalanceEndpoint = onCall(
 
       if (!userId) {
         // Unauthenticated users cannot send prompts
+        const db0 = getFirestore();
+        const sys0 = (await db0.doc("system/accounting").get()).data();
+        const rem0 = sys0?.openRouterManagementRemaining;
+        const del0 = sys0?.openRouterManagementDelta;
+        const ts0 = sys0?.openRouterManagementUpdatedAt;
         return {
           success: true,
           canSend: false,
@@ -15851,6 +15724,12 @@ export const checkUserBalanceEndpoint = onCall(
           totalOpenRouterTax: 0,
           totalOpenRouterCosts: 0,
           message: "Please sign in and add funds to use ionoff.",
+          openRouterManagementRemaining:
+            typeof rem0 === "number" ? rem0 : null,
+          openRouterManagementDelta:
+            typeof del0 === "number" ? del0 : null,
+          openRouterManagementUpdatedAt:
+            ts0?.toDate ? ts0.toDate().toISOString() : null,
         };
       }
 
@@ -15975,10 +15854,21 @@ export const checkUserBalanceEndpoint = onCall(
       const userShareOfSystemCosts = coopitalShare * overheadSinceJoin;
       const userShareOfTryBeforePayCosts = coopitalShare * anonCostSinceJoin;
 
+      const orRem = systemData?.openRouterManagementRemaining;
+      const orDel = systemData?.openRouterManagementDelta;
+      const orUpd = systemData?.openRouterManagementUpdatedAt;
+
+      // 🛡️ Cap AIs for anonymous try-before-pay users
+      const hasKey = result.balance > 0 || result.limit > 0;
+      const isTryBeforePay = !hasKey && result.canSend;
+      const maxAis = isTryBeforePay ? 3 : null; // null = no cap
+
       return {
         success: true,
         hasKey: result.balance > 0 || result.limit > 0,
         ...result,
+        // Anonymous user caps
+        maxAis,
         // Fee transparency fields
         totalPaid: userStats?.totalContributionsGross || result.limit || 0,
         totalStripeFees: userStats?.totalStripeFees || 0,
@@ -15996,6 +15886,12 @@ export const checkUserBalanceEndpoint = onCall(
         userShareOfTryBeforePayCosts,
         systemTotalAiUsage,
         userAiUsage,
+        openRouterManagementRemaining:
+          typeof orRem === "number" ? orRem : null,
+        openRouterManagementDelta:
+          typeof orDel === "number" ? orDel : null,
+        openRouterManagementUpdatedAt:
+          orUpd?.toDate ? orUpd.toDate().toISOString() : null,
       };
     } catch (error: any) {
       logger.error("Check user balance error", {error: error.message});
@@ -16019,6 +15915,9 @@ export const checkUserBalanceEndpoint = onCall(
         userShareOfTryBeforePayCosts: 0,
         systemTotalAiUsage: 0,
         userAiUsage: 0,
+        openRouterManagementRemaining: null,
+        openRouterManagementDelta: null,
+        openRouterManagementUpdatedAt: null,
         message: "Unable to check balance. Please try again.",
       };
     }
@@ -16424,6 +16323,8 @@ export const getSystemBalance = onCall(
   {
     timeoutSeconds: 30,
     memory: "256MiB",
+    /** Same Secret Manager key as processUserMessage; do not set OPENROUTER_API_KEY in functions/.env or deploy fails (overlap). */
+    secrets: ["OPENROUTER_API_KEY"],
   },
   async (request) => {
     try {
@@ -17163,6 +17064,145 @@ export const addCoopitalWriteIn = onCall(
     } catch (error: any) {
       logger.error("Error adding write-in", {error: error.message});
       return {success: false, error: error.message};
+    }
+  }
+);
+
+// ============================================================================
+// OPENROUTER OBSERVABILITY WEBHOOK
+// Receives broadcast traces from OpenRouter and alerts on unauthorized app usage
+// ============================================================================
+
+const ALLOWED_KEY_PREFIXES = [
+  "ionoff-",
+  "ionoff",
+  "IONOFF",
+];
+
+function extractOtelAttribute(
+  attributes: Array<{key: string; value: Record<string, unknown>}>,
+  key: string
+): string | null {
+  const attr = attributes?.find((a: {key: string}) => a.key === key);
+  if (!attr) return null;
+  const v = attr.value;
+  return (v?.stringValue ?? v?.intValue ?? v?.doubleValue ?? null) as string | null;
+}
+
+function extractTraceInfo(payload: Record<string, unknown>): {
+  appName: string | null;
+  apiKeyName: string | null;
+  model: string | null;
+  cost: number | null;
+} {
+  const result = {appName: null as string | null, apiKeyName: null as string | null, model: null as string | null, cost: null as number | null};
+  try {
+    const resourceSpans = (payload?.resourceSpans ?? []) as Array<Record<string, unknown>>;
+    for (const rs of resourceSpans) {
+      const scopeSpans = (rs?.scopeSpans ?? []) as Array<Record<string, unknown>>;
+      for (const ss of scopeSpans) {
+        const spans = (ss?.spans ?? []) as Array<Record<string, unknown>>;
+        for (const span of spans) {
+          const attrs = (span?.attributes ?? []) as Array<{key: string; value: Record<string, unknown>}>;
+          result.appName = result.appName ?? extractOtelAttribute(attrs, "trace.metadata.openrouter.app_name");
+          result.apiKeyName = result.apiKeyName ?? extractOtelAttribute(attrs, "trace.metadata.openrouter.api_key_name");
+          result.model = result.model ?? extractOtelAttribute(attrs, "gen_ai.request.model");
+          const totalCost = extractOtelAttribute(attrs, "gen_ai.usage.total_cost");
+          if (totalCost !== null) result.cost = Number(totalCost);
+        }
+      }
+    }
+  } catch {
+    // Payload format unexpected — will be logged in sample
+  }
+  return result;
+}
+
+export const openRouterWebhook = onHttpRequest(
+  {
+    timeoutSeconds: 30,
+    memory: "256MiB",
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).send("Method not allowed");
+      return;
+    }
+
+    try {
+      const payload = req.body;
+      const db = getFirestore();
+      const now = new Date();
+      const dateKey = now.toISOString().split("T")[0];
+
+      const trace = extractTraceInfo(payload);
+      const identifier = trace.appName ?? trace.apiKeyName;
+      const isUnauthorized = identifier !== null &&
+        !ALLOWED_KEY_PREFIXES.some((p) => identifier.startsWith(p));
+
+      if (isUnauthorized) {
+        await db
+          .collection("system/security/unauthorizedAppAlerts")
+          .add({
+            detectedAt: FieldValue.serverTimestamp(),
+            appName: trace.appName,
+            apiKeyName: trace.apiKeyName,
+            model: trace.model,
+            cost: trace.cost,
+            resolved: false,
+          });
+
+        logger.error("UNAUTHORIZED APP DETECTED on OpenRouter", {
+          appName: trace.appName,
+          apiKeyName: trace.apiKeyName,
+          model: trace.model,
+          cost: trace.cost,
+        });
+
+        // Rate-limit phone alerts to at most once per hour
+        const lastAlertDoc = await db.doc("system/security/lastPhoneAlert").get();
+        const lastAlertMs = lastAlertDoc.exists ? lastAlertDoc.data()?.timestamp?.toMillis?.() ?? 0 : 0;
+        const oneHourAgo = Date.now() - 60 * 60 * 1000;
+
+        if (lastAlertMs < oneHourAgo) {
+          try {
+            await axios.post(
+              "https://maker.ifttt.com/trigger/openrouter_unauthorized/with/key/your-ifttt-key",
+              {
+                value1: identifier,
+                value2: trace.model ?? "unknown",
+                value3: trace.cost?.toFixed(4) ?? "unknown",
+              }
+            );
+            await db.doc("system/security/lastPhoneAlert").set({
+              timestamp: FieldValue.serverTimestamp(),
+              triggeredBy: identifier,
+            });
+            logger.info("IFTTT phone alert triggered", {identifier});
+          } catch (iftttErr: any) {
+            logger.error("IFTTT webhook failed", {error: iftttErr.message});
+          }
+        }
+      }
+
+      // Store samples to verify extraction (capped at 100)
+      const existingSamples = await db
+        .collection("system/security/webhookSamples")
+        .count()
+        .get();
+      if (existingSamples.data().count < 100) {
+        await db.doc(`system/security/webhookSamples/${dateKey}-${Date.now()}`).set({
+          receivedAt: FieldValue.serverTimestamp(),
+          ...trace,
+          isUnauthorized,
+          payload: JSON.stringify(payload).slice(0, 10000),
+        });
+      }
+
+      res.status(200).json({received: true});
+    } catch (error: any) {
+      logger.error("OpenRouter webhook error", {error: error.message});
+      res.status(500).json({error: "Internal error"});
     }
   }
 );

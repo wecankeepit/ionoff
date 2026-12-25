@@ -36,6 +36,14 @@ export async function logApiCost(params: {
   openRouterModel: string;
   success: boolean;
   isAnonymous?: boolean;
+  /** response | grading | synthesis | selfEval | compaction | search ... */
+  callType?: string;
+  /** OpenRouter | Gemini */
+  provider?: string;
+  /** Prompt tokens served from the provider's prefix cache. */
+  cachedTokens?: number;
+  /** Prompt tokens written to the cache (Anthropic-style explicit caching). */
+  cacheWriteTokens?: number;
 }): Promise<string> {
   const db = admin.firestore();
 
@@ -60,6 +68,12 @@ export async function logApiCost(params: {
     timestamp,
     openRouterModel: params.openRouterModel,
     success: params.success,
+    ...(params.callType && {callType: params.callType}),
+    ...(params.provider && {provider: params.provider}),
+    ...(params.cachedTokens !== undefined && {cachedTokens: params.cachedTokens}),
+    ...(params.cacheWriteTokens !== undefined && {
+      cacheWriteTokens: params.cacheWriteTokens,
+    }),
   };
 
   const costPath = `system/accounting/costs/${dateStr}/calls/${callId}`;
@@ -127,6 +141,32 @@ export async function logApiCost(params: {
   );
 
   return callId;
+}
+
+/**
+ * Read cache hit/write counts from a provider usage object. Handles the
+ * OpenRouter shape (usage.prompt_tokens_details.cached_tokens /
+ * cache_write_tokens), the flattened shape geminiCallService returns
+ * (usage.cached_tokens / cache_write_tokens) and the raw Gemini shape
+ * (usageMetadata.cachedContentTokenCount).
+ * @param {any} usage - Usage object from any provider path
+ * @return {{cachedTokens: number; cacheWriteTokens: number}} Counts
+ */
+export function extractCacheUsage(usage: any): {
+  cachedTokens: number;
+  cacheWriteTokens: number;
+} {
+  const details = usage?.prompt_tokens_details || {};
+  const cachedTokens = Number(
+    details.cached_tokens ??
+    usage?.cached_tokens ??
+    usage?.cachedContentTokenCount ??
+    0
+  ) || 0;
+  const cacheWriteTokens = Number(
+    details.cache_write_tokens ?? usage?.cache_write_tokens ?? 0
+  ) || 0;
+  return {cachedTokens, cacheWriteTokens};
 }
 
 /**

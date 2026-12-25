@@ -6,7 +6,8 @@ import { useState, useEffect, useRef } from 'react';
 import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { useAuth } from './useAuth';
-import { MajorityJudgment, compareMajorityJudgments } from '../services/majorityJudgmentService';
+import { MajorityJudgment, compareMajorityJudgments, readMajorityJudgment } from '../services/majorityJudgmentService';
+import { formatMajorityGrade } from '../services/majorityJudgment';
 import { getGradeDescriptions, type GradeDescriptions } from '../services/gradeDescriptionsService';
 
 export interface ModelMajorityJudgmentData {
@@ -40,7 +41,7 @@ export function useModelMajorityJudgment(modelId: string | null): ModelMajorityJ
           const userData = snapshot.data();
           setData(prev => ({
             modelId,
-            userJudgment: userData.majorityJudgment as MajorityJudgment || null,
+            userJudgment: readMajorityJudgment(userData),
             globalJudgment: prev?.globalJudgment || null,
             lastUpdated: userData.lastUpdated?.toDate() || null,
           }));
@@ -63,7 +64,7 @@ export function useModelMajorityJudgment(modelId: string | null): ModelMajorityJ
         setData(prev => ({
           modelId,
           userJudgment: prev?.userJudgment || null,
-          globalJudgment: globalData.majorityJudgment as MajorityJudgment || null,
+          globalJudgment: readMajorityJudgment(globalData),
           lastUpdated: globalData.lastUpdated?.toDate() || null,
         }));
       } else {
@@ -127,7 +128,7 @@ export function useAllModelMajorityJudgments(
 
       snapshot.docs.forEach(doc => {
         const data = doc.data();
-        const mj = data.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(data) as MajorityJudgment;
         const docPriority = data.prioritySetting;
         
         // CRITICAL: Filter out zeroed-out documents (N === 0 or numJudgments === 0)
@@ -352,7 +353,7 @@ export function useConversationModelMajorityJudgments(
 
         snapshot.docs.forEach((doc) => {
           const data = doc.data();
-          const mj = data.majorityJudgment as MajorityJudgment;
+          const mj = readMajorityJudgment(data) as MajorityJudgment;
           const docPriority = data.prioritySetting;
 
           // Filter by priority setting: only include docs that match the requested priority
@@ -464,7 +465,7 @@ export function useGlobalModelMajorityJudgments(
 
       snapshot.docs.forEach((doc) => {
         const data = doc.data();
-        const mj = data.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(data) as MajorityJudgment;
         const docPriority = data.prioritySetting;
 
         // CRITICAL: Filter out zeroed-out documents (N === 0 or numJudgments === 0)
@@ -554,13 +555,19 @@ export function formatMajorityJudgmentTooltip(
 
   const parts: string[] = [];
 
+  // The majority grade with its gauge sign (Balinski–Laraki): "B+" means
+  // more grades above B than below, "B-" the reverse. Two models can share
+  // the letter and be stacked by the sign, so the sign is shown with it.
+  const signedGrade = (mj: MajorityJudgment): string =>
+    (mj.gradeCounts && formatMajorityGrade(mj.gradeCounts)) || mj.medianGrade;
+
   // User-level judgment
   const userJudgmentsNum = userJudgment?.judgmentsNumber ?? 0;
   if (userJudgment && userJudgmentsNum > 0) {
     const userPromptsNum = userJudgment?.promptsNumber ?? 0;
-    const description = gradeDescriptions?.[userJudgment.medianGrade] || userJudgment.medianGrade;
+    const description = gradeDescriptions?.[userJudgment.medianGrade] || '';
     parts.push(
-      `majority judgment: ${description} (${userJudgmentsNum}/${userPromptsNum} judgments)`
+      `majority judgment: ${signedGrade(userJudgment)} ${description} (${userJudgmentsNum}/${userPromptsNum} judgments)`.replace(/\s+\(/, ' (')
     );
   }
 
@@ -568,9 +575,9 @@ export function formatMajorityJudgmentTooltip(
   const globalJudgmentsNum = globalJudgment?.judgmentsNumber ?? 0;
   if (globalJudgment && globalJudgmentsNum > 0) {
     const globalPromptsNum = globalJudgment?.promptsNumber ?? 0;
-    const description = gradeDescriptions?.[globalJudgment.medianGrade] || globalJudgment.medianGrade;
+    const description = gradeDescriptions?.[globalJudgment.medianGrade] || '';
     parts.push(
-      `majority judgment: ${description} (${globalJudgmentsNum}/${globalPromptsNum} judgments)`
+      `majority judgment: ${signedGrade(globalJudgment)} ${description} (${globalJudgmentsNum}/${globalPromptsNum} judgments)`.replace(/\s+\(/, ' (')
     );
   }
 
@@ -754,7 +761,7 @@ export function useConversationCreatorMajorityJudgments(
 
         snapshot.docs.forEach((doc) => {
           const data = doc.data();
-          const mj = data.majorityJudgment as MajorityJudgment;
+          const mj = readMajorityJudgment(data) as MajorityJudgment;
           const docPriority = data.prioritySetting;
 
           // Filter by priority setting
@@ -851,7 +858,7 @@ export function useUserCreatorMajorityJudgments(
 
       snapshot.docs.forEach(doc => {
         const data = doc.data();
-        const mj = data.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(data) as MajorityJudgment;
         const docPriority = data.prioritySetting;
         
         // CRITICAL: Filter out zeroed-out documents (N === 0 or numJudgments === 0)
@@ -958,7 +965,7 @@ export function useGlobalCreatorMajorityJudgments(
 
       snapshot.docs.forEach((doc) => {
         const data = doc.data();
-        const mj = data.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(data) as MajorityJudgment;
         const docPriority = data.prioritySetting;
 
         // CRITICAL: Filter out zeroed-out documents (N === 0 or numJudgments === 0)
@@ -1405,7 +1412,7 @@ export function useConversationSelfEvalMajorityJudgments(
 
       snapshot.docs.forEach((doc) => {
         const docData = doc.data();
-        const mj = docData.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(docData) as MajorityJudgment;
         const docPriority = docData.prioritySetting;
 
         console.log(`📊 Processing self-eval doc:`, {
@@ -1614,7 +1621,7 @@ export function useSelfEvalMajorityJudgments(
 
       snapshot.docs.forEach((doc) => {
         const docData = doc.data();
-        const mj = docData.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(docData) as MajorityJudgment;
         const docPriority = docData.prioritySetting;
 
         // CRITICAL: Filter out zeroed-out documents (N === 0 or numJudgments === 0)
@@ -1747,7 +1754,7 @@ export function useGlobalSelfEvalMajorityJudgments(
 
       snapshot.docs.forEach((doc) => {
         const docData = doc.data();
-        const mj = docData.majorityJudgment as MajorityJudgment;
+        const mj = readMajorityJudgment(docData) as MajorityJudgment;
         const docPriority = docData.prioritySetting;
 
         // CRITICAL: Filter out zeroed-out documents (N === 0 or numJudgments === 0)

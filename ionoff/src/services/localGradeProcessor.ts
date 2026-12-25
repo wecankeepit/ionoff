@@ -15,11 +15,10 @@ import {
   MajorityJudgment,
   Grade,
   GradeCounts,
-  gradeToValue,
-  valueToGrade,
   compareMajorityJudgments
 } from './majorityJudgmentService';
 import { getGradeRankings, resolveTestRetestGrades } from './gradeDescriptionsService';
+import { GRADE_SCALE, countsFromGrades, majorityGrade, normalizeGrade } from './majorityJudgment';
 
 /**
  * Raw grade record from backend (Firestore grades collection)
@@ -69,6 +68,13 @@ export interface RawGrade {
   
   // Self-grading metadata
   isSelfGrade?: boolean; // True if grader graded its own response (diagonal in matrix)
+
+  // Level 0 (instant judging) fields. Present only on grades written by a
+  // decision-model judge; absent on every level 1-4 grade.
+  judgeType?: 'decision'; // Marks a decision-model judge
+  decisionScore?: number; // Continuous score from the judge, used to break majority-judgment ties
+  decisionProbabilities?: Record<string, number>; // Probability per level "0".."4"
+  decisionConfidence?: number | null; // Judge's confidence, null when not reported
 }
 
 /**
@@ -170,30 +176,18 @@ export class LocalGradeProcessor {
    * Build grade counts for Balinski gauge tie-breaking
    */
   private buildGradeCounts(grades: RawGrade[]): GradeCounts {
-    const counts: GradeCounts = { A: 0, B: 0, C: 0, D: 0, F: 0 };
-    
-    grades.forEach(g => {
-      const letter = g.grade.split('/')[0] as keyof GradeCounts;
-      if (letter in counts) {
-        counts[letter]++;
-      }
-    });
-    
-    return counts;
+    // Legacy blends such as "A/C" count as their majority grade (the lower
+    // letter); "+"/"-" suffixes are stripped; non-grades are ignored.
+    return countsFromGrades(grades.map(g => g.grade));
   }
-  
+
   /**
-   * Get K3 rank for a grade (used for sorting grades)
-   * K3: 1=best (A), 15=worst (F)
+   * Rank of a grade for sorting: 0 = A (best) … 4 = F. Intrinsic to the
+   * scale, not configurable. Unknown values sort as C.
    */
   private getGradeRank(grade: string): number {
-    // K3 ranking system (hardcoded for now, matches backend)
-    const gradeRankings: Record<string, number> = {
-      'A': 1, 'A/B': 2, 'A/C': 3, 'B': 4, 'A/D': 5,
-      'B/C': 6, 'A/F': 7, 'B/D': 8, 'C': 9, 'B/F': 10,
-      'C/D': 11, 'C/F': 12, 'D': 13, 'D/F': 14, 'F': 15
-    };
-    return gradeRankings[grade] || 9; // Default to C (middle)
+    const letter = normalizeGrade(grade);
+    return letter ? GRADE_SCALE.indexOf(letter) : 2;
   }
   
   /**
@@ -324,46 +318,10 @@ export class LocalGradeProcessor {
    * This matches the backend's calculateMedianFromCounts logic
    * Uses alphabetical ordering: A < B < C < D < F
    */
-  private calculateMedianFromCounts(counts: GradeCounts, total: number): Grade {
-    if (total === 0) return 'C';
-
-    const grades: (keyof GradeCounts)[] = ['A', 'B', 'C', 'D', 'F'];
-    const mid = Math.floor(total / 2);
-
-    if (total % 2 === 1) {
-      // Odd: find single middle element at position mid
-      let cumulative = 0;
-      for (const grade of grades) {
-        cumulative += counts[grade];
-        if (cumulative > mid) return grade as Grade;
-      }
-    } else {
-      // Even: find two middle elements at positions (mid-1) and mid
-      let cumulative = 0;
-      let leftGrade = '';
-      let rightGrade = '';
-
-      for (const grade of grades) {
-        const prevCumulative = cumulative;
-        cumulative += counts[grade];
-
-        // Check if left position (mid-1) is in this grade's range
-        if (prevCumulative <= mid - 1 && mid - 1 < cumulative && !leftGrade) {
-          leftGrade = grade;
-        }
-
-        // Check if right position (mid) is in this grade's range
-        if (prevCumulative <= mid && mid < cumulative && !rightGrade) {
-          rightGrade = grade;
-        }
-
-        if (leftGrade && rightGrade) break;
-      }
-
-      return (leftGrade === rightGrade ? leftGrade : `${leftGrade}/${rightGrade}`) as Grade;
-    }
-
-    return 'F' as Grade; // Fallback
+  private calculateMedianFromCounts(counts: GradeCounts, _total: number): Grade {
+    // Balinski–Laraki majority grade: the lower of the two middle grades
+    // when the count is even, never a blend. Same code as the backend.
+    return majorityGrade(counts) ?? 'C';
   }
   
   /**

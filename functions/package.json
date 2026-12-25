@@ -4,6 +4,7 @@
     "lint": "eslint --ext .js,.ts . --max-warnings 1000",
     "build": "tsc",
     "build:watch": "tsc --watch",
+    "test": "tsc && node --test --test-force-exit test/",
     "serve": "npm run build && firebase emulators:start --only functions",
     "shell": "npm run build && firebase functions:shell",
     "start": "npm run shell",

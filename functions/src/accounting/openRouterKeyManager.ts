@@ -11,6 +11,62 @@ import axios from "axios";
 const OPENROUTER_API_BASE = "https://openrouter.ai/api/v1";
 const BALANCE_CUSHION = 1.0; // $1 cushion - treat as zero balance
 
+/** Raw GET /credits fields for management-account time-series logging */
+export interface OpenRouterManagementCreditsSnapshot {
+  remaining: number;
+  totalCredits: number;
+  totalUsage: number;
+}
+
+/**
+ * Full management-account /credits response (remaining = total_credits − total_usage).
+ */
+export async function fetchOpenRouterManagementCreditsSnapshot(): Promise<OpenRouterManagementCreditsSnapshot | null> {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey?.trim()) {
+    console.warn(
+      "OPENROUTER_API_KEY missing; cannot fetch management account credits",
+    );
+    return null;
+  }
+  try {
+    const response = await axios.get(`${OPENROUTER_API_BASE}/credits`, {
+      headers: {Authorization: `Bearer ${apiKey}`},
+      timeout: 15000,
+    });
+    const d = response.data?.data;
+    if (
+      typeof d?.total_credits !== "number" ||
+      typeof d?.total_usage !== "number"
+    ) {
+      return null;
+    }
+    const remaining = d.total_credits - d.total_usage;
+    return {
+      remaining,
+      totalCredits: d.total_credits,
+      totalUsage: d.total_usage,
+    };
+  } catch (error: unknown) {
+    const err = error as {response?: {data?: unknown}; message?: string};
+    console.error(
+      "OpenRouter /credits error:",
+      err?.response?.data ?? err?.message,
+    );
+    return null;
+  }
+}
+
+/**
+ * Remaining credits on the OpenRouter *account* associated with
+ * OPENROUTER_API_KEY (management key), via GET /credits.
+ * Not the same as per-user sub-key limit_remaining.
+ */
+export async function fetchManagementAccountCreditsRemaining(): Promise<number | null> {
+  const snap = await fetchOpenRouterManagementCreditsSnapshot();
+  return snap?.remaining ?? null;
+}
+
 /**
  * OpenRouter key data structure (from API response)
  */

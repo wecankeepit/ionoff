@@ -10,6 +10,7 @@ export interface SendMessageOptions {
   humanLeaderboardEnabled?: boolean;
   selfEvalEnabled?: boolean;
   txtEnabled?: boolean;
+  instantJudgingOverride?: boolean; // Set false by URL test overrides that turn a review toggle on: send this prompt as a non-level-0 turn
   humanDatasetDocId?: string;
   humanDatasetCardId?: string;
   humanDatasetSessionId?: string;

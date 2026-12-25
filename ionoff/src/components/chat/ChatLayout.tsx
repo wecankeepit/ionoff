@@ -211,6 +211,12 @@ export const ChatLayout: React.FC = () => {
   const [txtEnabled, setTxtEnabled] = useState(false); // default OFF - full round-robin tournament grading
   const [toolsExpanded, setToolsExpanded] = useState(false); // default OFF - other controls hidden until user clicks "tools"
   const [plusHumanEnabled, setPlusHumanEnabled] = useState(false); // default OFF - +human feature
+  // Level 0 (instant judging): a panel of decision models grades instead of the AIs.
+  // `instantJudging` is the user's saved choice; `instantJudgingEnabled` is the system
+  // switch (system/instantJudging.enabled). Level 0 is only in effect when both are true.
+  const [instantJudging, setInstantJudging] = useState(false);
+  const [instantJudgingEnabled, setInstantJudgingEnabled] = useState(false);
+  const instantJudgingActive = instantJudging && instantJudgingEnabled;
   const [humanLeaderboardEnabled, setHumanLeaderboardEnabled] = useState(true); // default ON - contribute to global leaderboard
   const [autoHumanDatasetEnabled, setAutoHumanDatasetEnabled] = useState(false);
   const [dismissedIcebreakers, setDismissedIcebreakers] = useState<string[]>([]); // Exact icebreaker texts user has dismissed
@@ -652,11 +658,7 @@ export const ChatLayout: React.FC = () => {
         const pricingMap = new Map<string, {prompt: number; completion: number}>();
         
         // Fetch all models from OpenRouter (one API call)
-        const response = await fetch('https://openrouter.ai/api/v1/models', {
-          headers: {
-            'Authorization': `Bearer ${process.env.REACT_APP_OPENROUTER_API_KEY || ''}`
-          }
-        });
+        const response = await fetch('https://openrouter.ai/api/v1/models');
 
         if (response.ok) {
           const data = await response.json();
@@ -1010,7 +1012,51 @@ export const ChatLayout: React.FC = () => {
     userShareOfTryBeforePayCosts: number;
     systemTotalAiUsage: number;
     userAiUsage: number;
+    openRouterManagementRemaining: number | null;
+    openRouterManagementDelta: number | null;
+    openRouterManagementUpdatedAt: string | null;
   } | null>(null);
+
+  const loadPersonalBalance = useCallback(async () => {
+    if (!user?.uid || !isAuthenticatedWithEmail()) return;
+    try {
+      const result = (await checkUserBalance()) as any;
+      if (result.success) {
+        setPersonalBalance({
+          balance: result.balance,
+          limit: result.limit,
+          usage: result.usage,
+          hasKey: result.hasKey,
+          totalPaid: result.totalPaid || result.limit || 0,
+          totalStripeFees: result.totalStripeFees || 0,
+          totalOpenRouterTax: result.totalOpenRouterTax || 0,
+          totalOpenRouterCosts: result.totalOpenRouterCosts || result.usage || 0,
+          coopitalShare: result.coopitalShare || 0,
+          coopitalValue: result.coopitalValue || 0,
+          coopitalMarginRate: result.coopitalMarginRate || 0,
+          tryBeforePayThreshold: result.tryBeforePayThreshold || 0,
+          userShareOfSystemCosts: result.userShareOfSystemCosts || 0,
+          userShareOfTryBeforePayCosts: result.userShareOfTryBeforePayCosts || 0,
+          systemTotalAiUsage: result.systemTotalAiUsage || 0,
+          userAiUsage: result.userAiUsage || 0,
+          openRouterManagementRemaining:
+            typeof result.openRouterManagementRemaining === 'number'
+              ? result.openRouterManagementRemaining
+              : null,
+          openRouterManagementDelta:
+            typeof result.openRouterManagementDelta === 'number'
+              ? result.openRouterManagementDelta
+              : null,
+          openRouterManagementUpdatedAt:
+            typeof result.openRouterManagementUpdatedAt === 'string'
+              ? result.openRouterManagementUpdatedAt
+              : null,
+        });
+      }
+    } catch (error) {
+      console.error('Error fetching personal balance:', error);
+    }
+  }, [user?.uid]);
 
   // Subscribe to balance data for honor system button (legacy)
   useEffect(() => {
@@ -1031,41 +1077,10 @@ export const ChatLayout: React.FC = () => {
   // EUMPWU: Fetch user's personal OpenRouter balance with fee details
   useEffect(() => {
     if (!user?.uid || !isAuthenticatedWithEmail()) return;
-
-    const fetchPersonalBalance = async () => {
-      try {
-        const result = await checkUserBalance() as any;
-        if (result.success) {
-          setPersonalBalance({
-            balance: result.balance,
-            limit: result.limit,
-            usage: result.usage,
-            hasKey: result.hasKey,
-            totalPaid: result.totalPaid || result.limit || 0,
-            totalStripeFees: result.totalStripeFees || 0,
-            totalOpenRouterTax: result.totalOpenRouterTax || 0,
-            totalOpenRouterCosts: result.totalOpenRouterCosts || result.usage || 0,
-            // Coopital fields
-            coopitalShare: result.coopitalShare || 0,
-            coopitalValue: result.coopitalValue || 0,
-            coopitalMarginRate: result.coopitalMarginRate || 0,
-            tryBeforePayThreshold: result.tryBeforePayThreshold || 0,
-            userShareOfSystemCosts: result.userShareOfSystemCosts || 0,
-            userShareOfTryBeforePayCosts: result.userShareOfTryBeforePayCosts || 0,
-            systemTotalAiUsage: result.systemTotalAiUsage || 0,
-            userAiUsage: result.userAiUsage || 0,
-          });
-        }
-      } catch (error) {
-        console.error('Error fetching personal balance:', error);
-      }
-    };
-
-    fetchPersonalBalance();
-    // Refresh every 60 seconds
-    const interval = setInterval(fetchPersonalBalance, 60000);
+    void loadPersonalBalance();
+    const interval = setInterval(() => void loadPersonalBalance(), 60000);
     return () => clearInterval(interval);
-  }, [user?.uid]);
+  }, [user?.uid, loadPersonalBalance]);
 
   // Handle contribute button click - opens modal
   const handleContributeClick = useCallback(() => {
@@ -1169,9 +1184,14 @@ export const ChatLayout: React.FC = () => {
   
   // Track if change is user-initiated vs Firestore update (for peer review settings persistence)
   const isUserInitiatedChangeRef = React.useRef(false);
+  // True once the first user-doc snapshot (or its absence) has been applied. No settings
+  // save may run before it: until then prioritize, toggles and level 0 hold their
+  // defaults, and saving them would overwrite the user's saved settings.
+  const userSettingsLoadedRef = React.useRef(false);
 
   // Combined listener for user profile fields (customModels, dismissedIcebreakers, peer review settings)
   useEffect(() => {
+    userSettingsLoadedRef.current = false;
     if (!user) {
       setCustomModels([]);
       setHasCustomized(false);
@@ -1183,6 +1203,13 @@ export const ChatLayout: React.FC = () => {
       // Skip ALL updates if this came from a user-initiated change (to avoid circular updates)
       if (isUserInitiatedChangeRef.current) {
         return;
+      }
+
+      // The saved settings (or their absence) are about to be applied below; from here on
+      // the settings state reflects the user's document and may be saved.
+      // (A "missing" doc served from the local cache says nothing yet: wait for the server.)
+      if (snapshot.exists() || !snapshot.metadata.fromCache) {
+        userSettingsLoadedRef.current = true;
       }
 
       if (snapshot.exists()) {
@@ -1220,6 +1247,10 @@ export const ChatLayout: React.FC = () => {
           if (prs.plusHumanEnabled !== undefined) {
             setPlusHumanEnabled(prs.plusHumanEnabled);
           }
+          // Level 0 is saved as its own flag (the three toggles are all off at level 0)
+          if (prs.instantJudging !== undefined) {
+            setInstantJudging(prs.instantJudging === true);
+          }
         }
       } else {
         // User document doesn't exist yet - use defaults
@@ -1240,6 +1271,8 @@ export const ChatLayout: React.FC = () => {
   // Save peer review settings to user profile when they change
   const savePeerReviewSettings = useCallback(async () => {
     if (!user) return;
+    // Never write defaults over the saved settings before the user doc has loaded
+    if (!userSettingsLoadedRef.current) return;
     
     isUserInitiatedChangeRef.current = true;
     
@@ -1253,6 +1286,7 @@ export const ChatLayout: React.FC = () => {
         selfEvalEnabled,
         txtEnabled,
         plusHumanEnabled,
+        instantJudging,
       };
       
       if (userDoc.exists()) {
@@ -1269,19 +1303,41 @@ export const ChatLayout: React.FC = () => {
       console.error('Error saving peer review settings:', error);
       isUserInitiatedChangeRef.current = false;
     }
-  }, [user, prioritize, targetCount, selfEvalEnabled, txtEnabled, plusHumanEnabled]);
+  }, [user, prioritize, targetCount, selfEvalEnabled, txtEnabled, plusHumanEnabled, instantJudging]);
   
   // Debounced save for peer review settings - triggers when any setting changes
   useEffect(() => {
     // Don't save on initial mount or when loading from Firestore
     if (isUserInitiatedChangeRef.current) return;
+    // ...nor before the first user-doc snapshot has been applied
+    if (!userSettingsLoadedRef.current) return;
     
     const timeoutId = setTimeout(() => {
       savePeerReviewSettings();
     }, 1000); // Debounce 1 second
     
     return () => clearTimeout(timeoutId);
-  }, [prioritize, targetCount, selfEvalEnabled, txtEnabled, plusHumanEnabled, savePeerReviewSettings]);
+  }, [prioritize, targetCount, selfEvalEnabled, txtEnabled, plusHumanEnabled, instantJudging, savePeerReviewSettings]);
+
+  // Level 0 system switch: system/instantJudging { enabled }. system/* is readable by
+  // signed-in users. A missing doc, or any read error, means disabled.
+  useEffect(() => {
+    if (!user) {
+      setInstantJudgingEnabled(false);
+      return;
+    }
+    const unsubscribe = onSnapshot(
+      doc(db, 'system', 'instantJudging'),
+      (snapshot) => {
+        setInstantJudgingEnabled(snapshot.exists() && snapshot.data()?.enabled === true);
+      },
+      (error) => {
+        console.warn('Could not read system/instantJudging; level 0 stays hidden:', error);
+        setInstantJudgingEnabled(false);
+      }
+    );
+    return () => unsubscribe();
+  }, [user]);
 
   // Handler to dismiss an icebreaker (persist to user profile)
   const handleDismissIcebreaker = useCallback(async (icebreaker: string) => {
@@ -1503,7 +1559,10 @@ export const ChatLayout: React.FC = () => {
   };
 
   // Get current peer review level based on toggle states
-  const getPeerReviewLevel = (): 1 | 2 | 3 | 4 | 'custom' => {
+  // Level 0 shows only while the system switch is on; with it off, a saved level 0
+  // falls through to level 1 (all three toggles are off at level 0).
+  const getPeerReviewLevel = (): 0 | 1 | 2 | 3 | 4 | 'custom' => {
+    if (instantJudgingActive && !plusHumanEnabled && !selfEvalEnabled && !txtEnabled) return 0;
     if (!plusHumanEnabled && !selfEvalEnabled && !txtEnabled) return 1;
     if (!plusHumanEnabled && !selfEvalEnabled && txtEnabled) return 2;
     if (!plusHumanEnabled && selfEvalEnabled && txtEnabled) return 3;
@@ -1516,10 +1575,20 @@ export const ChatLayout: React.FC = () => {
   // Update peer review settings when slider changes
   const handlePeerReviewLevelChange = (value: number[]) => {
     if (requiresPaymentGate()) return;
-    const newLevel = value[0] + 1; // Slider is 0-indexed, levels are 1-indexed
+    // With level 0 available the slider runs 0-4 and its value is the level;
+    // otherwise it runs 0-3 and levels are 1-indexed.
+    const newLevel = value[0] + (instantJudgingEnabled ? 0 : 1);
     console.log('🔄 Peer Review Level changed:', newLevel);
     
+    // Moving to any level other than 0 clears instant judging
+    setInstantJudging(newLevel === 0);
+    
     switch (newLevel) {
+      case 0:
+        setPlusHumanEnabled(false);
+        setSelfEvalEnabled(false);
+        setTxtEnabled(false);
+        break;
       case 1:
         setPlusHumanEnabled(false);
         setSelfEvalEnabled(false);
@@ -1623,6 +1692,12 @@ export const ChatLayout: React.FC = () => {
           return;
         }
         console.log('💰 [handleSendMessage] Balance OK:', balanceResult.balance);
+
+        // 🛡️ Enforce maxAis cap for anonymous try-before-pay users
+        if (balanceResult.maxAis && targetCount > balanceResult.maxAis) {
+          console.log(`🛡️ Capping AIs from ${targetCount} to ${balanceResult.maxAis} (anonymous user)`);
+          setTargetCount(balanceResult.maxAis);
+        }
       } catch (error) {
         console.error('💰 [handleSendMessage] Balance check error:', error);
         // On error, show contribute modal as a safe default
@@ -1649,6 +1724,8 @@ export const ChatLayout: React.FC = () => {
           // Fork the conversation AND send the message - complete flow handled here
           await forkAndSendMessage(currentConversationId, content, options);
           console.log('✅ Fork + send complete');
+          invalidateBalanceCache();
+          window.setTimeout(() => void loadPersonalBalance(), 3000);
           isSendingMessageRef.current = false;
           return; // Exit early - fork handled everything
         } catch (error) {
@@ -1694,8 +1771,12 @@ export const ChatLayout: React.FC = () => {
       // MUST be defined BEFORE modelDetails mapping uses it
       const effectivePromptSource = options?.promptSourceOverride ?? promptSource;
       const effectiveBaselineFromUrl = options?.baselineFromUrlOverride ?? baselineFromUrl;
-      const effectiveSelfEvalEnabled = options?.selfEvalEnabled ?? selfEvalEnabled;
-      const effectivePlusHumanEnabled = options?.plusHumanEnabled ?? plusHumanEnabled;
+      // Level 0 sends all three toggles off, whatever an override says
+      // A URL test override that turns a review toggle on opts this send out of level 0.
+      const sendAsInstantJudging = options?.instantJudgingOverride ?? instantJudgingActive;
+      const effectiveSelfEvalEnabled = sendAsInstantJudging ? false : (options?.selfEvalEnabled ?? selfEvalEnabled);
+      const effectivePlusHumanEnabled = sendAsInstantJudging ? false : (options?.plusHumanEnabled ?? plusHumanEnabled);
+      const effectiveTxtEnabled = sendAsInstantJudging ? false : txtEnabled;
       const effectiveHumanLeaderboardEnabled = options?.humanLeaderboardEnabled ?? humanLeaderboardEnabled;
       const effectivePrioritize = options?.prioritizeOverride ?? prioritize;
       const effectiveTargetCount = options?.targetCountOverride ?? activeTargetCount;
@@ -1749,7 +1830,7 @@ export const ChatLayout: React.FC = () => {
         reasoning: effectiveReasoningEffort,
         webGrounding: effectiveWebEnabled,
         selfeval: effectiveSelfEvalEnabled,
-        txt: txtEnabled,
+        txt: effectiveTxtEnabled,
         enterSends: enterSendsEnabled,
         selfGradeEnabled: selfgradeEnabled, // System setting at time of send
         promptSource: effectivePromptSource,
@@ -1757,6 +1838,7 @@ export const ChatLayout: React.FC = () => {
         plusHumanEnabled: effectivePlusHumanEnabled,
         selectedModels: modelDetails,
         ...(activeRubricId && { activeRubricId }), // Custom review rubric if enabled
+        ...(sendAsInstantJudging && { instantJudging: true }), // Level 0: decision-model panel grades
       };
       console.log('📋 [sendConfig] full sendConfig:', sendConfig);
       
@@ -1812,7 +1894,7 @@ export const ChatLayout: React.FC = () => {
         activeModels,
         effectiveWebEnabled,
         effectiveSelfEvalEnabled,
-        txtEnabled,
+        effectiveTxtEnabled,
         sendConfig,
         plusHumanContent,
         undefined, // batchRunID
@@ -1829,7 +1911,9 @@ export const ChatLayout: React.FC = () => {
         // 💰 IONOFF COST: Track this prompt for cost calculation
         // prePromptOrUsage will be set by the backend and read from Firestore later
         ionoffCostOnPromptSent(userMessageId);
-        
+        invalidateBalanceCache();
+        window.setTimeout(() => void loadPersonalBalance(), 3000);
+
         // CRITICAL: Update the URL after first message is sent
         // This ensures the URL reflects the current conversation for refresh persistence
         // Use replaceState instead of navigate to avoid re-mounting ChatLayout (which resets state)
@@ -1876,7 +1960,8 @@ export const ChatLayout: React.FC = () => {
 • **Reasoning:** ${reasoningEffort}
 • **Web Grounding:** ${webEnabled ? '✓ Enabled' : '✗ Disabled'}
 • **Self-Eval:** ${effectiveSelfEvalEnabled ? '✓ Enabled' : '✗ Disabled'}
-• **TxT:** ${txtEnabled ? '✓ Enabled' : '✗ Disabled'}
+• **TxT:** ${effectiveTxtEnabled ? '✓ Enabled' : '✗ Disabled'}
+${sendAsInstantJudging ? '• **Level 0 (instant judging):** ✓ Enabled' : ''}
 • **+Human:** ${plusHumanEnabled ? '✓ Enabled' : '✗ Disabled'}
 ${plusHumanEnabled ? `• **Leaderboard:** ${humanLeaderboardEnabled ? '✓ Enabled' : '✗ Disabled'}` : ''}
 • **Custom Review:** ${activeRubricId ? `✓ ${activeRubric?.name || activeRubricId}` : '✗ Disabled'}
@@ -1911,7 +1996,7 @@ ${modelList}`;
         handleClearEdit();
       }
     }
-  }, [user, addMessage, targetCount, reasoningEffort, prioritize, selectedModels, inactiveModels, webEnabled, selfEvalEnabled, txtEnabled, enterSendsEnabled, allModels, promptSource, baselineFromUrl, plusHumanEnabled, humanLeaderboardEnabled, handleClearEdit, navigate, selfgradeEnabled, activeRubricId, activeRubric, generateCoaching, onCoachingCostReceived]);
+  }, [user, addMessage, targetCount, reasoningEffort, prioritize, selectedModels, inactiveModels, webEnabled, selfEvalEnabled, txtEnabled, instantJudgingActive, enterSendsEnabled, allModels, promptSource, baselineFromUrl, plusHumanEnabled, humanLeaderboardEnabled, handleClearEdit, navigate, selfgradeEnabled, activeRubricId, activeRubric, generateCoaching, onCoachingCostReceived, loadPersonalBalance]);
 
   // 🔐 Deferred Prompt: Send pending prompt when component is ready
   // This useEffect watches for when user is authenticated AND models are loaded
@@ -2168,6 +2253,12 @@ ${modelList}`;
       if (testWebEnabled !== null && (testWebEnabled === 'true') !== webEnabled) {
         setWebEnabled(testWebEnabled === 'true');
       }
+      // Level 0 has all three review toggles off. A test URL that turns any of them on
+      // must leave level 0, or the send would still go out as level 0 while the
+      // slider shows another level.
+      if (testSelfEvalEnabled === 'true' || testTxtEnabled === 'true' || testPlusHumanEnabled === 'true') {
+        setInstantJudging(false);
+      }
       if (testSelfEvalEnabled !== null && (testSelfEvalEnabled === 'true') !== selfEvalEnabled) {
         setSelfEvalEnabled(testSelfEvalEnabled === 'true');
       }
@@ -2369,7 +2460,13 @@ ${modelList}`;
       // Submit IMMEDIATELY with URL parameter values passed directly as overrides
       // This happens BEFORE any state changes that would re-trigger the effect
       console.log('🔍 [AUTO-SUBMIT EFFECT] 📤 Calling handleSendMessage NOW');
+      // A URL that turns on any review toggle (or supplies a human response) is not a
+      // level 0 turn; the state below is cleared to match.
+      const urlLeavesLevelZero =
+        testSelfEvalEnabled === 'true' || testTxtEnabled === 'true' ||
+        testPlusHumanEnabled === 'true' || !!humanResponseParam;
       handleSendMessage(promptParam, humanResponseParam || undefined, {
+        ...(urlLeavesLevelZero && { instantJudgingOverride: false }),
         promptSourceOverride: 'url',
         plusHumanEnabled: !!humanResponseParam,
         selfEvalEnabled: urlSelfEvalEnabled === 'true' || (urlSelfEvalEnabled === null && selfEvalEnabled),
@@ -2390,6 +2487,7 @@ ${modelList}`;
       if (testSelfEvalEnabled !== null) setSelfEvalEnabled(testSelfEvalEnabled === 'true');
       if (testTxtEnabled !== null) setTxtEnabled(testTxtEnabled === 'true');
       if (testPlusHumanEnabled !== null) setPlusHumanEnabled(testPlusHumanEnabled === 'true');
+      if (urlLeavesLevelZero) setInstantJudging(false);
       
       // Clean up URL and reset flags
       setTimeout(() => {
@@ -3248,10 +3346,14 @@ ${modelList}`;
                   </HoverHelpTooltip>
                   <div className="relative w-24 sm:w-32">
                     <Slider
-                      value={[typeof currentPeerReviewLevel === 'number' ? currentPeerReviewLevel - 1 : 0]}
+                      value={[
+                        typeof currentPeerReviewLevel === 'number'
+                          ? currentPeerReviewLevel - (instantJudgingEnabled ? 0 : 1)
+                          : (instantJudgingEnabled ? 1 : 0)
+                      ]}
                       onValueChange={handlePeerReviewLevelChange}
                       min={0}
-                      max={3}
+                      max={instantJudgingEnabled ? 4 : 3}
                       step={1}
                       className="w-24 sm:w-32"
                     />
@@ -3691,15 +3793,39 @@ ${modelList}`;
                           ? 'bg-foreground/20 hover:bg-foreground/25' 
                           : 'bg-foreground/10 hover:bg-foreground/15'
                       }`}
-                      title={user?.email && personalBalance?.hasKey 
-                        ? (isHonorSystemExpanded ? 'Hide account details' : 'Show account details')
-                        : 'Sign up and add funds'}
+                      title={
+                        user?.email && personalBalance?.hasKey
+                          ? (isHonorSystemExpanded ? 'Hide account details' : 'Show account details')
+                          : user?.email
+                            ? 'Your sub-key remaining | OpenRouter account credits (updated on each send system-wide) & change vs previous send'
+                            : 'Sign up and add funds'}
                     >
                       <span className="text-[10px] text-muted-foreground font-medium whitespace-nowrap">
-                        {user?.email && personalBalance?.hasKey ? (
-                          // EUMPWU user with personal key
+                        {user?.email &&
+                        personalBalance &&
+                        (personalBalance.hasKey ||
+                          personalBalance.openRouterManagementRemaining != null) ? (
                           <>
-                            {user.email.split('@')[0]}: ${personalBalance.balance.toFixed(2)}
+                            {user.email.split('@')[0]}:
+                            {personalBalance.hasKey ? (
+                              <> ${personalBalance.balance.toFixed(2)}</>
+                            ) : (
+                              <> —</>
+                            )}
+                            {personalBalance.openRouterManagementRemaining != null ? (
+                              <>
+                                {' '}
+                                | ${personalBalance.openRouterManagementRemaining.toFixed(2)}
+                                {personalBalance.openRouterManagementDelta != null ? (
+                                  <>
+                                    {' '}
+                                    (
+                                    {personalBalance.openRouterManagementDelta >= 0 ? '+' : ''}
+                                    ${personalBalance.openRouterManagementDelta.toFixed(2)})
+                                  </>
+                                ) : null}
+                              </>
+                            ) : null}
                           </>
                         ) : (
                           // Anonymous user - prompt to sign up
@@ -4077,6 +4203,7 @@ ${modelList}`;
       <ContributeModal
         isOpen={isContributeModalOpen}
         onClose={() => setIsContributeModalOpen(false)}
+        isRegisteredUser={!!(personalBalance?.hasKey || isAuthenticatedWithEmail())}
       />
 
       {/* Coopital Voting Modal */}

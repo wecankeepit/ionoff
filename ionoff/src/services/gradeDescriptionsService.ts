@@ -1,5 +1,6 @@
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { countsFromGrades, majorityGrade } from './majorityJudgment';
 
 // Type for grade descriptions (K2 - human-readable)
 export type GradeDescriptions = Record<string, string>;
@@ -208,45 +209,6 @@ export function clearGradeDescriptionsCache(): void {
   cachedMappings = null;
 }
 
-/**
- * K2 Progressive Grading Words
- * 
- * Resolves test-retest grade pairs to single pure grades (no slashes).
- * Used when multiple grades exist for same grader-receiver pair in progressive grading.
- * 
- * Purpose: Matrix cells can only display single letters (A, B, C, D, F).
- * K1 (majorityJudgmentWords) includes slashed grades (A/B, B/C, etc.) which are too complex for matrix cells.
- * K2 provides simplified resolution while maintaining median-based fairness.
- * 
- * Lookup format: "GRADE1,GRADE2" -> "RESULT"
- * Grades are sorted alphabetically before lookup (A < B < C < D < F)
- */
-const progressiveGradingWords: Record<string, PureGrade> = {
-  // Row A (A paired with all others)
-  'A,A': 'A',
-  'A,B': 'A',
-  'A,C': 'B',
-  'A,D': 'B',
-  'A,F': 'C',
-  
-  // Row B (B paired with B and below)
-  'B,B': 'B',
-  'B,C': 'B',
-  'B,D': 'C',
-  'B,F': 'C',
-  
-  // Row C (C paired with C and below)
-  'C,C': 'C',
-  'C,D': 'C',
-  'C,F': 'D',
-  
-  // Row D (D paired with D and below)
-  'D,D': 'D',
-  'D,F': 'D',
-  
-  // Row F (F paired with F)
-  'F,F': 'F',
-};
 
 /**
  * Resolve test-retest grades to a single pure grade
@@ -268,71 +230,10 @@ const progressiveGradingWords: Record<string, PureGrade> = {
  * @returns Single pure grade (A, B, C, D, or F)
  */
 export function resolveTestRetestGrades(grades: string[]): PureGrade {
-  if (grades.length === 0) {
-    return 'C'; // Default fallback
-  }
-  
-  if (grades.length === 1) {
-    // Single grade - normalize to pure grade
-    const grade = grades[0].toUpperCase();
-    if (grade === 'A' || grade === 'B' || grade === 'C' || grade === 'D' || grade === 'F') {
-      return grade as PureGrade;
-    }
-    return 'C'; // Fallback for invalid grades
-  }
-  
-  // Normalize all grades to uppercase and filter to valid pure grades
-  const validGrades = grades
-    .map(g => g.toUpperCase())
-    .filter(g => ['A', 'B', 'C', 'D', 'F'].includes(g)) as PureGrade[];
-  
-  if (validGrades.length === 0) {
-    return 'C'; // Fallback
-  }
-  
-  if (validGrades.length === 1) {
-    return validGrades[0];
-  }
-  
-  // Define grade order for sorting (K3 rankings for pure grades)
-  const gradeOrder: Record<PureGrade, number> = {
-    'A': 1,
-    'B': 2,
-    'C': 3,
-    'D': 4,
-    'F': 5
-  };
-  
-  // Sort grades by K3 rank (best to worst)
-  const sortedGrades = [...validGrades].sort((a, b) => gradeOrder[a] - gradeOrder[b]);
-  
-  // Odd count: return middle element
-  if (sortedGrades.length % 2 === 1) {
-    const middleIndex = Math.floor(sortedGrades.length / 2);
-    return sortedGrades[middleIndex];
-  }
-  
-  // Even count: look up middle pair in K2 table
-  const middleIndex = sortedGrades.length / 2;
-  const leftGrade = sortedGrades[middleIndex - 1];
-  const rightGrade = sortedGrades[middleIndex];
-  
-  // Create lookup key (grades already sorted alphabetically by K3)
-  const lookupKey = `${leftGrade},${rightGrade}`;
-  const result = progressiveGradingWords[lookupKey];
-  
-  if (!result) {
-    console.warn(`⚠️ K2 lookup failed for key: ${lookupKey}, falling back to left grade`);
-    return leftGrade; // Fallback to better grade
-  }
-  
-  return result;
+  // One grader's repeated grades collapse to their Balinski–Laraki majority
+  // grade: the lower of the two middle grades when the count is even. The
+  // previous pair table rounded an even split to its midpoint ("A,C" → B),
+  // which is an average, not a majority grade, and contradicted how the
+  // same grader's grades were stacked once aggregated.
+  return majorityGrade(countsFromGrades(grades)) ?? 'C';
 }
-
-/**
- * Get the K2 progressive grading words table (for testing/inspection)
- */
-export function getProgressiveGradingWords(): Record<string, PureGrade> {
-  return { ...progressiveGradingWords };
-}
-

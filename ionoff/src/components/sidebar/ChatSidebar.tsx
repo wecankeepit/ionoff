@@ -8,6 +8,7 @@ import { Conversation } from '../../types';
 import { useHighlighting } from '../../hooks/useHighlighting';
 import { MajorityJudgmentLeaderboard } from './MajorityJudgmentLeaderboard';
 import { SelfEvalLeaderboard } from './SelfEvalLeaderboard';
+import { ConversationSearch } from './ConversationSearch';
 import { 
   useAllModelMajorityJudgments, 
   useConversationModelMajorityJudgments,
@@ -646,6 +647,12 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Conversation Search — noragsearch-style LLM selection over my conversations */}
+        <ConversationSearch
+          onSelectConversation={onSelectConversation}
+          currentConversationId={currentConversationId}
+        />
 
         {/* New Chat Button */}
         <div className="px-3 py-2">

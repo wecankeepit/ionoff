@@ -10,6 +10,7 @@ import { LocalGradeProcessor, ConversationGradeState, RawGrade } from '../../ser
 import { SelfEvalConfigService } from '../../services/selfEvalConfigService';
 import { useSelfGrade } from '../../hooks/useSelfGrade';
 import { Message } from '../../types';
+import { computeExpectedGrades } from '../../services/expectedGrades';
 
 interface GradeMatrixGeneratorProps {
   localGradeState: ConversationGradeState | null;
@@ -195,6 +196,22 @@ export const GradeMatrixGenerator: React.FC<GradeMatrixGeneratorProps> = ({
         }
       }
       
+      // Level 0 (instant judging): panel size × responses, known once the backend
+      // has written instantJudgePanel. Never generate before then.
+      const promptIsInstantJudging =
+        promptUserMessage.sendConfig?.instantJudging === true &&
+        !promptUserMessage.instantJudgingFallback;
+      if (promptIsInstantJudging) {
+        expectedProgressiveGrades = computeExpectedGrades({
+          responseCount: promptModelCount,
+          txtEnabled: false,
+          selfGradeEnabled: false,
+          instantJudging: true,
+          instantJudgePanel: promptUserMessage.instantJudgePanel,
+          instantJudgingFallback: false,
+        });
+      }
+
       // Check if we have all expected grades for THIS prompt
       const hasAllTxtGrades = promptPeerGrades.length >= expectedTxtGrades && expectedTxtGrades > 0;
       const hasAllProgressiveGrades = promptPeerGrades.length >= expectedProgressiveGrades && 

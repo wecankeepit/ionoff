@@ -95,9 +95,11 @@ service cloud.firestore {
       allow write: if false; // Only backend can write
     }
     
-    // Allow reading all other subcollections under system (for authenticated users)
+    // Allow reading all other subcollections under system (for authenticated users).
+    // Exclude management-account OpenRouter snapshots (backend-only time series).
     match /system/{document}/{subcollection=**} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null &&
+        !(document == 'accounting' && subcollection.matches('^openRouterManagementSnapshots(/.*)?$'));
       allow write: if false; // Only backend can write
     }
     

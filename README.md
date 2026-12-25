@@ -46,7 +46,7 @@ storage.rules              # Cloud Storage security rules
 
 ## Prerequisites
 
-- **Node.js** ≥ 16 (recommend 18+)
+- **Node.js** 22 (the version the server code runs on)
 - **npm** (comes with Node.js)
 - **Firebase CLI**: `npm install -g firebase-tools`
 - A **Firebase project** (Blaze plan required for Cloud Functions)
@@ -173,7 +173,3 @@ See [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) for details.
 ## Legal / Copyright
 
 Knowledge lives in relationship, not ownership.
-
----
-
-*This snapshot was generated on 2026-03-22.*

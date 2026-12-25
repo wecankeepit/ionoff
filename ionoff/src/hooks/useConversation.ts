@@ -27,29 +27,62 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getFunctions, httpsCallable } from 'firebase/functions';
-import { compareMajorityJudgments } from '../services/majorityJudgmentService';
+import {
+  compareMajorityJudgments,
+  compareMajorityJudgmentsWithDecisionTieBreak,
+  meanDecisionScore,
+} from '../services/majorityJudgmentService';
+import { computeExpectedGrades } from '../services/expectedGrades';
 
 /**
  * Calculate rankings from local grade state
  * Sorts models by majority judgment (best to worst)
+ *
+ * `instantJudging` is true for level 0 turns only. There, two candidates that
+ * tie under majority judgment are separated by the mean decision score across
+ * the panel. Levels 1-4 never pass it and rank exactly as before.
  */
-function calculateRankings(gradeState: ConversationGradeState | null): Array<{
+export function calculateRankings(
+  gradeState: ConversationGradeState | null,
+  instantJudging = false
+): Array<{
   modelId: string;
   rank: number;
   medianGrade: string;
   gradeCount: number;
 }> {
   if (!gradeState) return [];
-  
+
   // Convert model grades from combined bucket to array (cross-priority merge for "this conversation")
   const modelArray = Array.from(gradeState.thisConversationCombined.modelGrades.entries()).map(([modelId, agg]) => ({
     modelId,
     majorityJudgment: agg.majorityJudgment
   }));
-  
+
+  // Level 0 only: mean decision score per candidate, from the raw grades of
+  // this prompt (the caller passes a state whose rawGrades are already filtered
+  // to the prompt; the aggregates above are conversation-wide).
+  const meanScores = new Map<string, number | null>();
+  if (instantJudging) {
+    modelArray.forEach(({ modelId }) => {
+      meanScores.set(
+        modelId,
+        meanDecisionScore(gradeState.rawGrades.filter(g => g.candidateModelId === modelId))
+      );
+    });
+  }
+
   // Sort by majority judgment (best to worst)
   // Use proper majority judgment comparison with tie-breaking
   modelArray.sort((a, b) => {
+    if (instantJudging) {
+      return compareMajorityJudgmentsWithDecisionTieBreak(
+        a.majorityJudgment,
+        b.majorityJudgment,
+        meanScores.get(a.modelId) ?? null,
+        meanScores.get(b.modelId) ?? null
+      );
+    }
     return compareMajorityJudgments(a.majorityJudgment, b.majorityJudgment);
   });
   
@@ -724,6 +757,14 @@ export const useConversation = (user: User | null) => {
           if (grade.synthesisPromptVersion !== undefined) {
             gradeData.synthesisPromptVersion = grade.synthesisPromptVersion;
           }
+          // Level 0 (instant judging): decision-judge fields. Absent on levels 1-4.
+          if (grade.judgeType === 'decision') {
+            gradeData.judgeType = 'decision';
+            gradeData.excludeFromGlobalLeaderboard = true;
+            if (grade.decisionScore !== undefined) gradeData.decisionScore = grade.decisionScore;
+            if (grade.decisionProbabilities !== undefined) gradeData.decisionProbabilities = grade.decisionProbabilities;
+            if (grade.decisionConfidence !== undefined) gradeData.decisionConfidence = grade.decisionConfidence;
+          }
 
           // Use deterministic grade ID for idempotent writes
           if (!grade.gradeId) {
@@ -838,28 +879,16 @@ export const useConversation = (user: User | null) => {
   // Helper: Calculate expected peer grades for a user message
   const calculateExpectedGrades = useCallback((userMessage: Message, allMessages: Message[]): number => {
     const aiResponses = allMessages.filter(m => isModelResponse(m, userMessage));
-    const N = aiResponses.length;
-    if (N === 0) return 0;
-    
-    const txtEnabled = userMessage?.sendConfig?.txt ?? false;
-    // Use the selfGradeEnabled setting from when this prompt was sent
-    const selfGradeEnabled = userMessage?.sendConfig?.selfGradeEnabled ?? false;
-    
-    if (txtEnabled) {
-      // TxT mode: Each model grades all others (+ self if enabled)
-      // Without self-grading: N × (N-1) grades
-      // With self-grading: N × N grades
-      return selfGradeEnabled ? N * N : N * (N - 1);
-    } else {
-      // Progressive mode: Calculate expected grades using triangle formula
-      // Base formula without self-grading: 2N, 2N+2, or 2N+4
-      // With self-grading: add N (one self-grade per grader) → 3N, 3N+2, or 3N+4
-      const baseMultiplier = selfGradeEnabled ? 3 : 2;
-      const remainder = N % 3;
-      if (remainder === 0) return baseMultiplier * N;
-      if (remainder === 1) return baseMultiplier * N + 4;
-      return baseMultiplier * N + 2;
-    }
+    return computeExpectedGrades({
+      responseCount: aiResponses.length,
+      txtEnabled: userMessage?.sendConfig?.txt ?? false,
+      // Use the selfGradeEnabled setting from when this prompt was sent
+      selfGradeEnabled: userMessage?.sendConfig?.selfGradeEnabled ?? false,
+      // Level 0: panel size × responses; waits until the backend writes the panel
+      instantJudging: userMessage?.sendConfig?.instantJudging === true,
+      instantJudgePanel: userMessage?.instantJudgePanel,
+      instantJudgingFallback: userMessage?.instantJudgingFallback === true,
+    });
   }, [isModelResponse]);
   
   // 🎯 NEW: Track ALL pending user prompts that need synthesis
@@ -968,7 +997,10 @@ export const useConversation = (user: User | null) => {
               g.userPromptMessageId === promptMessage.id
             )
           };
-          const rankedCandidates = calculateRankings(promptGrades);
+          const rankedCandidates = calculateRankings(
+            promptGrades,
+            promptMessage.sendConfig?.instantJudging === true && !promptMessage.instantJudgingFallback
+          );
           console.log('📊 Ranked candidates for prompt:', rankedCandidates);
           
           // Get ALL responses for THIS specific prompt

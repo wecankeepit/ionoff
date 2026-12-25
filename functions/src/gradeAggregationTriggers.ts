@@ -66,137 +66,173 @@ export const onGradeCreated = onDocumentCreated(
     region: "us-central1",
   },
   async (event) => {
-    const gradeData = event.data?.data();
-    if (!gradeData) {
-      logger.warn("No grade data found in created document");
-      return;
-    }
-
-    const {
-      conversationId,
-      userId,
-      modelId,
-      creator,
-      grade,
-      prioritySetting, // NEW: Extract priority for filtering
-      userPromptMessageId, // NEW: Extract for tracking unique prompts
-      // +Human feature fields
-      isHumanResponse,
-      humanResponseAuthor,
-      isHumanGrader,
-      // humanGraderId, // Unused
-      plusHumanOn,
-      excludeFromGlobalLeaderboard,
-    } = gradeData;
-
-    if (!conversationId || !userId || !modelId || !grade) {
-      logger.warn("Missing required fields in grade document", {gradeData});
-      return;
-    }
-
-    const db = getFirestore();
-
-    logger.info("Processing grade creation for aggregation", {
-      conversationId,
-      userId,
-      modelId,
-      creator,
-      grade,
-      isHumanResponse: !!isHumanResponse,
-      isHumanGrader: !!isHumanGrader,
-      plusHumanOn: !!plusHumanOn,
-    });
-
-    try {
-      // Run all updates in parallel with timeout protection
-      // 🔒 TIMEOUT PROTECTION: Prevent indefinite hangs on aggregation updates
-      const AGGREGATION_TIMEOUT = 60000; // 1 minute total for all aggregations
-
-      // ⚠️ CONVERSATION-LEVEL AGGREGATION DISABLED
-      // Frontend now handles conversation-level grade processing locally
-      // Only user and global level aggregations run here
-      const updatePromises = [
-        // REMOVED: updateConversationLevelAggregates - now handled by frontend
-        updateUserLevelAggregates(
-          db,
-          userId,
-          modelId,
-          creator,
-          grade,
-          prioritySetting, // Pass priority setting
-          userPromptMessageId, // Pass prompt ID for tracking
-          isHumanResponse,
-          humanResponseAuthor,
-          excludeFromGlobalLeaderboard
-        ),
-        updateGlobalAggregates(
-          db,
-          modelId,
-          creator,
-          grade,
-          prioritySetting, // Pass priority setting
-          userPromptMessageId, // Pass prompt ID for tracking
-          isHumanResponse,
-          excludeFromGlobalLeaderboard
-        ),
-      ];
-
-      let resultsSettled: PromiseSettledResult<any>[];
-
-      try {
-        resultsSettled = await Promise.race([
-          Promise.allSettled(updatePromises),
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () => reject(new Error("Aggregation updates timeout")),
-              AGGREGATION_TIMEOUT
-            )
-          ),
-        ]).then((r: any) => r);
-      } catch (timeoutError) {
-        logger.error("❌ Aggregation updates timed out", {
-          timeout: AGGREGATION_TIMEOUT,
-          conversationId,
-          userId,
-          modelId,
-        });
-        throw timeoutError;
-      }
-
-      const successful = resultsSettled.filter((r) => r.status === "fulfilled");
-      const failed = resultsSettled.filter((r) => r.status === "rejected");
-
-      if (failed.length > 0) {
-        logger.warn("⚠️ Some aggregation updates failed", {
-          successCount: successful.length,
-          failCount: failed.length,
-          conversationId,
-          userId,
-          modelId,
-        });
-      }
-
-      if (successful.length === 0) {
-        throw new Error("All aggregation updates failed");
-      }
-
-      logger.info("Successfully updated aggregates for grade", {
-        conversationId,
-        userId,
-        modelId,
-        successCount: successful.length,
-        failCount: failed.length,
-      });
-    } catch (error) {
-      logger.error("Failed to update aggregates for grade", {
-        error: error instanceof Error ? error.message : String(error),
-        conversationId,
-        userId,
-        modelId,
-      });
-    }
+    await aggregateCreatedGrade(event.data?.data());
   }
 );
+
+/**
+ * Whether a grade document came from a level 0 decision-model judge. Such
+ * grades never feed any aggregate.
+ * @param {object} gradeData - Grade document data
+ * @return {boolean} True for decision-judge grades
+ */
+export function isDecisionGrade(
+  gradeData: {judgeType?: unknown} | null | undefined
+): boolean {
+  return gradeData?.judgeType === "decision";
+}
+
+/**
+ * Update user and global aggregates for one newly created grade document.
+ * The body of the onGradeCreated trigger, exported so it can be tested with
+ * a fake Firestore.
+ * @param {object} gradeData - Grade document data
+ * @param {Function} getDb - Firestore accessor (injectable for tests)
+ */
+export async function aggregateCreatedGrade(
+  gradeData: FirebaseFirestore.DocumentData | undefined,
+  getDb: () => FirebaseFirestore.Firestore = getFirestore
+): Promise<void> {
+  if (!gradeData) {
+    logger.warn("No grade data found in created document");
+    return;
+  }
+
+  const {
+    conversationId,
+    userId,
+    modelId,
+    creator,
+    grade,
+    prioritySetting, // NEW: Extract priority for filtering
+    userPromptMessageId, // NEW: Extract for tracking unique prompts
+    // +Human feature fields
+    isHumanResponse,
+    humanResponseAuthor,
+    isHumanGrader,
+    // humanGraderId, // Unused
+    plusHumanOn,
+    excludeFromGlobalLeaderboard,
+  } = gradeData;
+
+  if (!conversationId || !userId || !modelId || !grade) {
+    logger.warn("Missing required fields in grade document", {gradeData});
+    return;
+  }
+
+  // Level 0 (instant judging) grades stay out of every leaderboard and
+  // aggregate: user, global and creator.
+  if (isDecisionGrade(gradeData)) {
+    logger.info("⏭️ Skipping aggregation for decision-judge grade", {
+      conversationId,
+      modelId,
+      graderModelId: gradeData.graderModelId,
+    });
+    return;
+  }
+
+  const db = getDb();
+
+  logger.info("Processing grade creation for aggregation", {
+    conversationId,
+    userId,
+    modelId,
+    creator,
+    grade,
+    isHumanResponse: !!isHumanResponse,
+    isHumanGrader: !!isHumanGrader,
+    plusHumanOn: !!plusHumanOn,
+  });
+
+  try {
+    // Run all updates in parallel with timeout protection
+    // 🔒 TIMEOUT PROTECTION: Prevent indefinite hangs on aggregation updates
+    const AGGREGATION_TIMEOUT = 60000; // 1 minute total for all aggregations
+
+    // ⚠️ CONVERSATION-LEVEL AGGREGATION DISABLED
+    // Frontend now handles conversation-level grade processing locally
+    // Only user and global level aggregations run here
+    const updatePromises = [
+      // REMOVED: updateConversationLevelAggregates - now handled by frontend
+      updateUserLevelAggregates(
+        db,
+        userId,
+        modelId,
+        creator,
+        grade,
+        prioritySetting, // Pass priority setting
+        userPromptMessageId, // Pass prompt ID for tracking
+        isHumanResponse,
+        humanResponseAuthor,
+        excludeFromGlobalLeaderboard
+      ),
+      updateGlobalAggregates(
+        db,
+        modelId,
+        creator,
+        grade,
+        prioritySetting, // Pass priority setting
+        userPromptMessageId, // Pass prompt ID for tracking
+        isHumanResponse,
+        excludeFromGlobalLeaderboard
+      ),
+    ];
+
+    let resultsSettled: PromiseSettledResult<any>[];
+
+    try {
+      resultsSettled = await Promise.race([
+        Promise.allSettled(updatePromises),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("Aggregation updates timeout")),
+            AGGREGATION_TIMEOUT
+          )
+        ),
+      ]).then((r: any) => r);
+    } catch (timeoutError) {
+      logger.error("❌ Aggregation updates timed out", {
+        timeout: AGGREGATION_TIMEOUT,
+        conversationId,
+        userId,
+        modelId,
+      });
+      throw timeoutError;
+    }
+
+    const successful = resultsSettled.filter((r) => r.status === "fulfilled");
+    const failed = resultsSettled.filter((r) => r.status === "rejected");
+
+    if (failed.length > 0) {
+      logger.warn("⚠️ Some aggregation updates failed", {
+        successCount: successful.length,
+        failCount: failed.length,
+        conversationId,
+        userId,
+        modelId,
+      });
+    }
+
+    if (successful.length === 0) {
+      throw new Error("All aggregation updates failed");
+    }
+
+    logger.info("Successfully updated aggregates for grade", {
+      conversationId,
+      userId,
+      modelId,
+      successCount: successful.length,
+      failCount: failed.length,
+    });
+  } catch (error) {
+    logger.error("Failed to update aggregates for grade", {
+      error: error instanceof Error ? error.message : String(error),
+      conversationId,
+      userId,
+      modelId,
+    });
+  }
+}
 
 /**
  * Update conversation-level aggregates

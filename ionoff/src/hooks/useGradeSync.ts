@@ -9,6 +9,7 @@ import { useEffect, useRef } from 'react';
 import { collection, query, where, onSnapshot, orderBy } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { RawGrade } from '../services/localGradeProcessor';
+import { extractDecisionFields } from '../services/decisionGrades';
 import { generateDeterministicGradeId } from '../utils/gradeIdGenerator';
 
 export interface UseGradeSyncProps {
@@ -193,6 +194,12 @@ export const useGradeSync = ({
                 // Self-grading: true when grader graded its own response
                 // selfCandidateNum is 1-based, candidateNum is also 1-based
                 isSelfGrade: selfCandidateNum > 0 && candidateNum === selfCandidateNum,
+
+                // Level 0 (instant judging): decision-model judge fields,
+                // per candidate in candidateIndices order. Spread only when
+                // judgeType is "decision", so every other grade maps exactly
+                // as before.
+                ...extractDecisionFields(rawGradingData, i),
               };
 
               // Debug logging for self-eval grades
