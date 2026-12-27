@@ -13,6 +13,7 @@ import * as logger from "firebase-functions/logger";
 import {openRouterId} from "./copilotCouncil";
 import {Asked, CouncilRecord, forgottenAt, Grades, LETTERS, runDoc, stopped} from "./councilRecord";
 import {asPrompt} from "./freeCouncil";
+import {clock} from "./freeWeb";
 
 export const PLANS_MAX_AIS = 3;
 const PLANS_PROMPTS = "shared-council-1";
@@ -105,7 +106,7 @@ export async function askPlans(o: Asked): Promise<"answered" | "cancelled"> {
   const run = runDoc(o.conversationId, o.promptId);
   const ais = Math.min(PLANS_MAX_AIS, o.wanted.length || PLANS_MAX_AIS);
   // `copilot` tells triggerSynthesis that the combined answer comes to this document
-  await run.set({copilot: true, uid: o.userId, ais, prompt: asPrompt(o.history, "", PROMPT_CHARS), expireAt: forgottenAt()});
+  await run.set({copilot: true, uid: o.userId, ais, prompt: asPrompt(o.history, clock(o.message), PROMPT_CHARS), expireAt: forgottenAt()});
   const record = new CouncilRecord(o, ais, o.message.sendConfig?.prioritize || "custom", PLANS_PROMPTS, true);
   const {kept} = record;
   let said: Said | undefined;

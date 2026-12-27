@@ -160,3 +160,17 @@ wikiware-story {
 .animate-slide-in {
   animation: slide-in-left 0.6s ease-out;
 }
+
+/* Under a finger each answer's dot takes more room than it shows: up to its neighbor at the sides, and more above and below. */
+@media (pointer: coarse) {
+  .response-dots button {
+    position: relative;
+    overflow: visible;
+  }
+
+  .response-dots button::after {
+    content: '';
+    position: absolute;
+    inset: -10px -0.375rem;
+  }
+}

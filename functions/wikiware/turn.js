@@ -50,8 +50,11 @@ const STRANGER = "What follows comes from a stranger's browser, from public file
 const CLAIMS = /^\W*(done\b|(added|placed|changed|made|moved|hid|removed|replaced|updated|turned|recolou?red|restyled)\b|(i('ve| have)?|the|your|it|all|both)\b[^.!?\n]{0,80}\b(added|placed|put|changed|made|moved|hidden|hid|removed|replaced|updated|turned|set)\b)/i;
 const CHANGING = /^\W*(please |can you |could you |now |then |also )*(add|put|place|change|make|move|hide|remove|replace|update|turn|set|show|use|give)\b/i;
 
-// No model knows the date: "this year" and "now" depend on it.
-const today = () => `Today is ${new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: "UTC" })}.`;
+/** No model knows the date or the time: "this year" and "now" depend on it. `zone` is the visitor's time zone, as their browser names it. */
+function clock(zone, now = new Date()) {
+    const said = (timeZone) => `It is now ${now.toLocaleString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "longOffset" })}.`;
+    try { return said(zone || "UTC"); } catch { return said("UTC"); }
+}
 const POINTED = `The visitor pointed at one part of the page: it is in <pointed-at>. In their last message "this", "it" and "here" mean that part, and a change goes to it alone unless they ask for more.`;
 
 const text = (x, most) => (typeof x === "string" ? x.slice(0, most) : "");
@@ -92,7 +95,7 @@ function readAnswer(raw, extra = () => ({}), found = null) {
 const attached = (files) => (Array.isArray(files) ? files : []).filter((f) => f && typeof f.text === "string" && f.text.trim()).slice(0, FILES)
     .map((f) => ["attached", text(f.text, FILE_CHARS).replace(/<(\/?)attached/gi, "<$1 attached"), text(f.name, 100).replace(/[<>\n]/g, " ") || "a file"]);
 
-function buildPrompt({ messages, instructions, context = [], files = [], web = null, pictures = false }, opened, mayRead, told = "") {
+function buildPrompt({ messages, instructions, context = [], files = [], web = null, pictures = false, zone = "" }, opened, mayRead, told = "") {
     return [
         instructions,
         web && mayRead && web.WEB,
@@ -101,7 +104,7 @@ function buildPrompt({ messages, instructions, context = [], files = [], web = n
         ...[...context, ...attached(files)].filter(([, body]) => body).map(([name, body, note]) => `<${name}${note ? ` note=${JSON.stringify(note)}` : ""}>\n${body}\n</${name}>`),
         opened,
         `<conversation>\n${messages.map((m) => `${m.role === "assistant" ? "YOU" : "VISITOR"}: ${m.content}`).join("\n")}\n</conversation>`,
-        today(),
+        clock(zone),
         context.some(([name, body]) => name === "pointed-at" && body) && POINTED,
         `Now answer the last message with one JSON object. ${KIND}${mayRead ? "" : ` You have opened all you can: "read" is no longer possible.`}${told ? `\nYour last answer couldn't be used: ${told}` : ""}`,
     ].filter(Boolean).join("\n\n");

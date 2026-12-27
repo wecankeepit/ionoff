@@ -27,8 +27,8 @@ const AVOID = ["nvidia/nemotron-3.5-super-vl:free"];
 /* First for a short request, from a comparison on 23 December 2026 (a filter button: written in under 10 seconds, the first working
    each time it answered whole, the second in one of three). Any that leaves the free catalog drops out, and the catalog's own order follows. */
 const QUICK_FIRST = ["google/gemini-3.5-flash-lite", "upstage/solar-mini-4-5", "google/gemini-3.8-flash"];
-/* First when the request takes judgment, such as comparing a long page with another. On 24 December 2026, with a list of
-   736 jobs, the flash models chose better than the two quick ones, in about 30 seconds against 15. */
+/* First when the request takes judgment, such as comparing a long page with another. On 24 December 2026, with a long
+   list, the flash models chose better than the two quick ones, in about 30 seconds against 15. */
 const CAREFUL_FIRST = ["google/gemini-3.8-flash", "google/gemini-3-flash-preview", "google/gemini-3.5-flash-lite", "upstage/solar-mini-4-5"];
 
 /** The day's free runs are used up. */
@@ -125,6 +125,18 @@ function siteKey() {
     return words ? crypto.createHmac("sha256", words).update(`free gateway, ${SITE.address}`).digest("base64url") : "";
 }
 
+/** A ticket for one wish at the gateway's harness (browser/harness.js), so that it may use the gateway's own free models. "" when there is none to be had: then the harness finds a model by itself. */
+async function workTicket({ address, origin = (GATEWAY && GATEWAY.origin) || SITE.address, fetch: get = fetch }) {
+    try {
+        const res = await get(address, { method: "POST", headers: { "Content-Type": "application/json", Origin: origin, "X-Site-Key": siteKey() }, body: "{}", signal: AbortSignal.timeout(15_000) });
+        const { ticket } = res.ok ? await res.json() : {};
+        return typeof ticket === "string" && ticket.length <= 200 ? ticket : "";
+    } catch (err) {
+        console.warn("[free] no ticket for the harness:", err.message);
+        return "";
+    }
+}
+
 /**
  * Makes ask(prompt, read) → { text, by, cost, value }: `value` is what `read` makes of the text. A model that fails, or that `read`
  * can't follow, is not asked again by the same asker. Without `models`, the gateway's catalog is asked for them.
@@ -206,4 +218,4 @@ function asker({ signIn, models, zone, first = QUICK_FIRST, origin = SITE.addres
     };
 }
 
-module.exports = { choose, catalog, member, asker, siteKey, fromFirestore, AVOID, QUICK_FIRST, CAREFUL_FIRST, UsedUp };
+module.exports = { choose, catalog, member, asker, siteKey, workTicket, fromFirestore, AVOID, QUICK_FIRST, CAREFUL_FIRST, UsedUp };

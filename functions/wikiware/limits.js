@@ -6,6 +6,7 @@
  */
 const admin = require("firebase-admin");
 const crypto = require("crypto");
+const net = require("net");
 const { marks: MARKS, limits: OWN = {} } = require("./settings");
 const secretWords = require("./secret");
 
@@ -33,9 +34,31 @@ const LONE = crypto.randomBytes(32).toString('hex');
  * ─────────────────────────────────────────────────────────── */
 const ipHits = new Map();
 
-/** The address a request came from, as Google's front end writes it. */
+/* Google's own networks, in which Firebase Hosting's proxies stand. Rented machines at Google Cloud have other addresses. */
+const GOOGLE = new net.BlockList();
+for (const [range, bits] of [["64.233.160.0", 19], ["66.102.0.0", 20], ["66.249.64.0", 19], ["72.14.192.0", 18], ["74.125.0.0", 16], ["108.177.0.0", 17], ["142.250.0.0", 15],
+    ["172.217.0.0", 16], ["172.253.0.0", 16], ["173.194.0.0", 16], ["192.178.0.0", 15], ["209.85.128.0", 17], ["216.58.192.0", 19], ["216.239.32.0", 19]]) GOOGLE.addSubnet(range, bits, "ipv4");
+for (const range of ["2001:4860::", "2607:f8b0::", "2a00:1450::", "2404:6800::", "2800:3f0::", "2c0f:fb50::"]) GOOGLE.addSubnet(range, 32, "ipv6");
+const isGoogle = (ip) => net.isIP(ip) > 0 && GOOGLE.check(ip, net.isIPv6(ip) ? "ipv6" : "ipv4");
+
+/** An IPv6 address as the first half of it: one home has all addresses that share it, and could use a new one for each request. */
+function household(ip) {
+    if (!net.isIPv6(ip) || /\./.test(ip)) return ip;
+    const [head, tail] = ip.toLowerCase().split("::").map((half) => (half ? half.split(":") : []));
+    const parts = tail ? [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail] : head;
+    return `${parts.slice(0, 4).map((part) => parseInt(part, 16).toString(16)).join(":")}::`;
+}
+
+/**
+ * The address a request came from. Google's front end adds the caller's address at the end of x-forwarded-for; whatever stands before it, the caller may have
+ * written. Through Firebase Hosting the caller is one of its proxies, and the visitor stands just before it: Hosting throws away what a visitor wrote there.
+ * Measured on a live site on 27 December 2026, both ways, with and without made-up headers.
+ */
 function addressOf(req) {
-    return String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.ip || req.socket?.remoteAddress || "unknown";
+    const chain = String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const last = chain.at(-1), before = chain.at(-2);
+    const ip = before && net.isIP(before) && req.headers["x-forwarded-host"] && isGoogle(last) ? before : last;
+    return household(ip || req.ip || req.socket?.remoteAddress || "unknown");
 }
 
 function burstRateLimit(ip, most = BURST_MAX) {

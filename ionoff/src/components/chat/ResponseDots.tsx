@@ -574,7 +574,7 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
   return (
     <div className="flex items-center justify-center">
       {/* Response dots */}
-      <div className={`flex items-center gap-3 ${showAnimation ? 'animate-slide-in' : ''}`}>
+      <div className={`response-dots flex items-center gap-3 ${showAnimation ? 'animate-slide-in' : ''}`}>
         {dotStates.dots.map((dot, index) => {
         // For human dots with special styling
         if (dot.isHuman) {

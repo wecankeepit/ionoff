@@ -6,12 +6,15 @@
  * can't tell the two routes apart. The combined answer is part of the run, so triggerSynthesis only waits for it (`councilAnswer`).
  *
  * The way back: set `freeChats` to "direct" in system/config. Free prompts then go to OpenRouter on ionoff's own free key again, with the next prompt.
+ *
+ * `freeHarness` there says whose AIs answer from inside the gateway's best free harness of the day, where they can look things up and compute: "on" for
+ * everybody's, or one user's id for a trial. The model alone answers when the harness is slow or busy.
  */
 import * as admin from "firebase-admin";
 import * as logger from "firebase-functions/logger";
 import {FREE_MAX_AIS, FREE_USED_UP, freeModels, freeSelection} from "./accounting/payer";
 import {signIn} from "./changeIonoff";
-import {findingsFor} from "./freeWeb";
+import {knownNow} from "./freeWeb";
 import {Asked, CouncilRecord, forgottenAt, Grades, LETTERS, runDoc, Said, stopped} from "./councilRecord";
 /* eslint-disable @typescript-eslint/no-var-requires */
 const free = require("../wikiware/free");
@@ -110,22 +113,22 @@ export async function freeSeats(europe: boolean): Promise<string[]> {
 /**
  * The talk as one prompt, and how long to answer. When it is too long, the oldest parts go first.
  * @param {Said[]} history - The messages, the prompt last
- * @param {string} findings - What the web says about it (freeWeb.ts), if anything
+ * @param {string} known - The day and time, and what the web says about it (freeWeb.ts)
  * @param {number} most - Letters
  * @return {string} The prompt
  */
-export function asPrompt(history: Said[], findings = "", most = PROMPT_CHARS): string {
+export function asPrompt(history: Said[], known = "", most = PROMPT_CHARS): string {
   const now = history[history.length - 1]?.content || "";
   const before: string[] = [];
-  let room = most - now.length - findings.length - 200;
+  let room = most - now.length - known.length - 200;
   for (const {role, content} of history.slice(0, -1).reverse()) {
     const part = role === "user" ? `<prompt>\n${content}\n</prompt>` : `<response>\n${content}\n</response>`;
     room -= part.length + 1;
     if (room < 0) break;
     before.unshift(part);
   }
-  if (!before.length) return `${findings}${findings && "The prompt to answer:\n"}${now.slice(0, most - findings.length)}\n\n${LENGTH}`;
-  return `${findings}The conversation so far:\n${before.join("\n")}\n\nThe current prompt, which is the one to answer:\n${now}\n\n${LENGTH}`;
+  if (!before.length) return `${known}${known && "The prompt to answer:\n"}${now.slice(0, most - known.length)}\n\n${LENGTH}`;
+  return `${known}The conversation so far:\n${before.join("\n")}\n\nThe current prompt, which is the one to answer:\n${now}\n\n${LENGTH}`;
 }
 
 /**
@@ -214,19 +217,20 @@ export async function askCouncil(o: Asked): Promise<"answered" | "cancelled"> {
   const europe = o.message.sendConfig?.region === "eea";
   const models = seatsFor(o.wanted, await free.catalog(), europe);
   if (!models.length) throw new NoFreeAnswer("the gateway names no free model");
-  const findings = await findingsFor(o);
+  const [known, config] = await Promise.all([knownNow(o), admin.firestore().doc("system/config").get().catch(() => null)]);
+  const carry = ["on", o.userId].includes(config?.data()?.freeHarness);
   if (await stopped(o.conversationId, o.promptId)) return "cancelled";
 
   const run = await call("runTurn", {
-    prompt: asPrompt(o.history, findings),
+    prompt: asPrompt(o.history, known),
     ...(europe ? {region: "eea"} : {}),
     council: {
-      peers: models.map((model, i) => ({id: `s${i + 1}`, role: "council", color: COLORS[i], root: "free", model})),
+      peers: models.map((model, i) => ({id: `s${i + 1}`, role: "council", color: COLORS[i], root: "free", model, ...(carry ? {carry} : {})})),
       secretary: {id: "secretary", role: "secretary", color: "#64748b"},
       grounding: "off", level: 2, stop: 1, // level 2: each AI grades all answers in one call, which is the fewest calls
     },
   }) as Run;
-  logger.info("freeCouncil: asked", {conversationId: o.conversationId, models, europe});
+  logger.info("freeCouncil: asked", {conversationId: o.conversationId, models, europe, carry});
   await runDoc(o.conversationId, o.promptId).set({
     cid: run.cid, tid: run.tid, expireAt: forgottenAt(),
   });

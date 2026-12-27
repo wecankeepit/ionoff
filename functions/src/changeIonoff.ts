@@ -201,7 +201,7 @@ export const changeIonoff = onCall(
     const more = {pointedAt: target.split("\n")[0]};
     try {
       const answer = await turns.answerTurn({
-        messages, instructions: INSTRUCTIONS, open: files.length ? openFiles : null, web, pictures: true, files: request.data.files,
+        messages, instructions: INSTRUCTIONS, open: files.length ? openFiles : null, web, pictures: true, files: request.data.files, zone: text(request.data.zone, 60),
         context: [
           ["pointed-at", target],
           ["page", text(request.data.page, 24_000), "tag#id.classes, width x height, letter size, color"],

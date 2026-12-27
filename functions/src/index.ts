@@ -66,6 +66,7 @@ import {
 } from "./accounting/payer";
 import {askCopilot, copilotFailure} from "./copilotCouncil";
 import {askPlans, plansFailure} from "./plansCouncil";
+import {withClock} from "./freeWeb";
 import {maintenanceCall, maintenanceRequest} from "./maintenance";
 import {
   fetchOrchestrationPrompt,
@@ -1486,6 +1487,12 @@ export const processUserMessage = onDocumentCreated(
         return null;
       });
 
+      // The AIs and their graders are told the day and time. In memory only: the conversation keeps the visitor's own words
+      const current = conversationHistory[conversationHistory.length - 1];
+      messageData.promptWords = countWords(messageData.content || "");
+      if (current?.role === "user") conversationHistory[conversationHistory.length - 1] = {...current, content: withClock(current.content, messageData)};
+      messageData.content = withClock(messageData.content || "", messageData);
+
       // Unified workflow: Use parallel queries for all T values (including T=1)
       // T=1 will have 1 model, no peer grading, and direct output
       // T=2+ will have peer grading and synthesis
@@ -1722,7 +1729,7 @@ async function handleParallelQueries(
   isAnonymousPrompt = false
 ) {
   // Calculate prompt word count once for all grades
-  const promptWordCount = countWords(messageData?.content || "");
+  const promptWordCount = messageData?.promptWords ?? countWords(messageData?.content || "");
 
   // 🆔 EXTRACT CHIP ASSIGNMENTS from user message
   // Chip-ID architecture: immutable index-based color/model pairing
@@ -14670,8 +14677,9 @@ export const triggerSynthesis = onCall(
 
       // Build messageData object for synthesis function
       // Include sendConfig for twin model lookup (prioritize + level 1 check)
+      const sentPrompt = userPromptMessageId ? (await conversationRef.collection("messages").doc(userPromptMessageId).get()).data() : undefined;
       const messageData = {
-        content: userPrompt,
+        content: withClock(userPrompt || "", sentPrompt || {}),
         webEnabled: webEnabled ?? true,
         sendConfig: {
           prioritize: prioritize || "balance",

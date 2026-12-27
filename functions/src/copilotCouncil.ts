@@ -11,7 +11,7 @@ import * as logger from "firebase-functions/logger";
 import {plainGrades} from "./accounting/payer";
 import {Answer, Asked, CouncilRecord, forgottenAt, Grades, LETTERS, runDoc, stopped} from "./councilRecord";
 import {asPrompt} from "./freeCouncil";
-import {findingsFor} from "./freeWeb";
+import {knownNow} from "./freeWeb";
 /* eslint-disable @typescript-eslint/no-var-requires */
 const accounts = require("../wikiware/accounts");
 const copilot = require("../wikiware/copilot");
@@ -119,13 +119,13 @@ export function bestOf(answers: Answer[], given: Grades): Answer {
 export async function askCopilot(o: Asked & {token: string}): Promise<"answered" | "cancelled"> {
   const began = Date.now();
   const asker = (model: string, ms: number): Asker => accounts.asker({provider: "copilot", key: o.token}, {model, deadline: Date.now() + ms});
-  const [listed, findings]: [Listed[], string] = await Promise.all([copilot.models(o.token).catch((error: Error) => {
+  const [listed, known]: [Listed[], string] = await Promise.all([copilot.models(o.token).catch((error: Error) => {
     logger.warn("copilotCouncil: no list of models", {error: error.message.slice(0, 200)});
     return [];
-  }), findingsFor(o)]);
+  }), knownNow(o)]);
   if (await stopped(o.conversationId, o.promptId)) return "cancelled";
   const models = modelsToAsk(o.wanted, listed);
-  const talk = asPrompt(o.history, findings);
+  const talk = asPrompt(o.history, known);
   const record = new CouncilRecord(o, models.length, o.message.sendConfig?.prioritize || "custom", COPILOT_PROMPTS);
   if (models[0] !== AUTO) await record.seated(models.map((model, i) => ({seat: `s${i + 1}`, model: openRouterId(model, o.wanted)})));
   logger.info("copilotCouncil: asked", {conversationId: o.conversationId, models, listed: listed.length});

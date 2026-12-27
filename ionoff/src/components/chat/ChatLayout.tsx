@@ -1751,6 +1751,7 @@ export const ChatLayout: React.FC = () => {
         selectedModels: modelDetails,
         ...(activeRubricId && { activeRubricId }), // Custom review rubric if enabled
         ...(inEurope() && { region: 'eea' }),
+        utcOffset: -new Date().getTimezoneOffset(), // the AIs are told the day and time where the visitor is
         ...(sendAsInstantJudging && { instantJudging: true }), // Level 0: decision-model panel grades
       };
       console.log('📋 [sendConfig] full sendConfig:', sendConfig);
