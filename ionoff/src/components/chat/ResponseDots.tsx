@@ -1,5 +1,7 @@
 import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import { HIGHLIGHTER_COLORS } from '../../hooks/useHighlighting';
 import { Message } from '../../types';
+import { waitingFor } from '../../utils/waiting';
 
 interface ResponseDotsProps {
   messages: Message[];
@@ -298,7 +300,11 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
   const dotStates = useMemo(() => {
     // When +human is enabled, add 1 extra dot for human response
     const humanDotCount = plusHumanEnabled ? 1 : 0;
-    const totalDots = selectedModelsCount + humanDotCount + 1; // +1 for ionoff final response
+    // Get the current prompt group we're tracking
+    const currentGroup = currentPromptGroupIndex >= 0 ? promptGroups[currentPromptGroupIndex] : null;
+    // As many as this prompt asked, not as many as the settings ask now
+    const asked = currentGroup?.promptMessage.sendConfig?.selectedModels?.length || selectedModelsCount;
+    const totalDots = asked + humanDotCount + 1; // +1 for ionoff final response
     
     const dots: DotState[] = Array.from({ length: totalDots }, () => ({
       color: null,
@@ -308,8 +314,6 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
       modelColors: [],
     }));
 
-    // Get the current prompt group we're tracking
-    const currentGroup = currentPromptGroupIndex >= 0 ? promptGroups[currentPromptGroupIndex] : null;
     if (!currentGroup) return { dots, hasIonoffArrived: false };
     
     console.log('🔵 dotStates calculating for prompt group:', {
@@ -412,13 +416,12 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
           color,
         });
         
-        if (color) {
-          modelResponses.push({
-            messageId: msg.id,
-            modelUsed: msg.modelUsed, // Keep original for potential debug purposes
-            color: color, // Store the resolved color
-          });
-        }
+        modelResponses.push({
+          messageId: msg.id,
+          modelUsed: msg.modelUsed, // Keep original for potential debug purposes
+          // An AI the page didn't choose has no color of its own. It gets one by its place, so that its dot still shows that it answered
+          color: color || HIGHLIGHTER_COLORS[modelResponses.length % HIGHLIGHTER_COLORS.length].hex,
+        });
       }
 
       // Final ionoff response: isSynthesized but no synthesisVariant
@@ -564,6 +567,9 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
       }
     }
   }, [messages, onIonoffArrival]);
+
+  // The dots that are still to come pulse until the combined answer is there
+  const atWork = !!waitingFor(messages) || messages.some(m => m.isSynthesized && !m.synthesisVariant && m.synthesizing);
 
   return (
     <div className="flex items-center justify-center">
@@ -728,7 +734,8 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
             className={`
               rounded-full transition-all
               ${dot.messageId ? 'cursor-pointer hover:scale-125' : 'cursor-default'}
-              ${!dot.color && !dot.isIonoff ? 'bg-gray-400' : ''}
+              ${!dot.color ? 'bg-gray-400' : ''}
+              ${!dot.messageId && !dotStates.hasIonoffArrived && atWork ? 'animate-pulse' : ''}
             `}
             style={{
               width: DOT_SIZE,

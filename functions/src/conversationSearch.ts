@@ -29,7 +29,7 @@ import * as admin from "firebase-admin";
 import axios from "axios";
 import {onCall, HttpsError} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
-import {getUserApiKey} from "./accounting/openRouterKeyManager";
+import {onFreeModels, payer, payerFor} from "./accounting/payer";
 import {logApiCost} from "./accounting/costLogger";
 import {calculateMedianFromGrades} from "./gradingAlgorithms";
 import {getGradeRankings} from "./gradeRankingsLoader";
@@ -971,13 +971,15 @@ export const searchConversations = onCall(
 
     const corpus: SearchCorpus = request.data?.corpus === "full" ? "full" : "prompts";
 
-    const apiKey = await getUserApiKey(uid);
-    if (!apiKey) {
+    const pays = await payerFor(uid);
+    payer.enterWith(pays);
+    if (onFreeModels()) {
       throw new HttpsError(
         "failed-precondition",
-        "Conversation search requires a funded account key."
+        "Search reads many conversations at once, so it needs an OpenRouter account of yours."
       );
     }
+    const apiKey = pays.key;
 
     let graderModel = DEFAULT_GRADER_MODEL;
     try {

@@ -4,6 +4,7 @@
  * a cheap LLM (noragsearch-style selection) and returns a ranked top-N.
  */
 
+import { lendOwnAccount } from '../wikiware/ionoffAccount';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
 export type SearchCorpus = 'prompts' | 'full';
@@ -54,6 +55,7 @@ export async function searchConversations(
     { query: string; maxHits: number; corpus: SearchCorpus },
     ConversationSearchResult
   >(functions, 'searchConversations');
+  await lendOwnAccount();
   const result = await fn({ query, maxHits, corpus });
   return result.data;
 }

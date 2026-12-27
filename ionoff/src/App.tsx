@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { ChatLayout } from './components/chat/ChatLayout';
-import { TypewriterPage } from './components/typewriter/TypewriterPage';
 import { AuthComplete } from './components/AuthComplete';
 import { preloadGradeData } from './services/gradeDescriptionsService';
 import { useAuth } from './hooks/useAuth';
 
 /**
  * Onboarding gate component - all users go directly to chat.
- * Splash/typewriter experience is disabled for everyone.
  */
 function OnboardingGate() {
   const { user, loading: authLoading, signInAnonymously } = useAuth();
@@ -51,12 +49,6 @@ function App() {
       <Routes>
         {/* Magic link sign-in completion */}
         <Route path="/auth/complete" element={<AuthComplete />} />
-        
-        {/* Typewriter onboarding - redirects to chat when complete */}
-        <Route path="/welcome" element={<TypewriterPage />} />
-        
-        {/* Direct typewriter access (for testing/debug) */}
-        <Route path="/typewriter" element={<TypewriterPage />} />
         
         {/* URL-based conversation routing: /c/:conversationId */}
         <Route path="/c/:conversationId" element={<ChatLayout />} />

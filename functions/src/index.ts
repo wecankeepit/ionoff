@@ -21,6 +21,7 @@ export {
 import {jsonrepair} from "jsonrepair";
 import * as admin from "firebase-admin";
 import {initializeApp} from "firebase-admin/app";
+import {getAuth} from "firebase-admin/auth";
 import {getFirestore, FieldValue, Timestamp} from "firebase-admin/firestore";
 import {
   callGeminiWithFallback,
@@ -39,17 +40,33 @@ import {
   JudgingTurn,
 } from "./instantJudging";
 import {
-  provisionUserKey,
   checkUserBalance,
   getUserApiKey,
   getKeyDetails,
   getSystemFunctionalityKey,
   isJubileeModeEnabled,
-  getEffectiveApiKey,
   logDailySystemUsage,
-  addFundsToUserKey,
   fetchOpenRouterManagementCreditsSnapshot,
 } from "./accounting/openRouterKeyManager";
+import {askCouncil, COUNCIL_PROMPTS, councilAnswer, freeFailure, freeSeats, throughGateway} from "./freeCouncil";
+import {
+  FREE_MAX_AIS,
+  FREE_USED_UP,
+  FREE_WAIT_MS,
+  freeLeft,
+  freeSelection,
+  googleKey,
+  patiently,
+  payer,
+  payerFor,
+  plainGrades,
+  takeFreePrompt,
+  offeredFree,
+  onFreeModels,
+} from "./accounting/payer";
+import {askCopilot, copilotFailure} from "./copilotCouncil";
+import {askPlans, plansFailure} from "./plansCouncil";
+import {maintenanceCall, maintenanceRequest} from "./maintenance";
 import {
   fetchOrchestrationPrompt,
   fetchOrchestrationPromptWithVersion,
@@ -843,6 +860,7 @@ Classification guide:
 export const processUserMessage = onDocumentCreated(
   {
     document: "conversations/{conversationId}/messages/{messageId}",
+    memory: "1GiB", // GitHub's program, which asks on a visitor's Copilot plan, runs beside this function
     // EUMPWU: OpenRouter key now comes from user's Firestore doc, not secrets
     secrets: ["GOOGLE_API_KEY", "OPENROUTER_API_KEY"],
   },
@@ -1153,6 +1171,13 @@ export const processUserMessage = onDocumentCreated(
       }
     }
 
+    // Everything from here on that asks a model runs on this account, the title and the shortened history included
+    const pays = await db.collection("conversations").doc(conversationId).get().then((snap) => payerFor(snap.data()?.userId)).catch((error) => {
+      logger.error("Could not find who pays", {conversationId, error: error.message});
+      return null;
+    });
+    if (pays) payer.enterWith(pays);
+
     // Fetch conversation history for grading context
     const conversationHistory = await fetchConversationHistory(
       conversationId,
@@ -1211,23 +1236,25 @@ export const processUserMessage = onDocumentCreated(
 
       // Read parameters from user message's sendConfig (preferred)
       // or fall back to conversation doc
-      const targetCount = messageData?.sendConfig?.ais ||
+      let targetCount = messageData?.sendConfig?.ais ||
         conversationData?.modelParameters?.targetCount || 2;
       const reasoningEffort = messageData?.sendConfig?.reasoning ||
         conversationData?.modelParameters?.reasoningEffort || "default";
-      const prioritize = messageData?.sendConfig?.prioritize ||
+      let prioritize = messageData?.sendConfig?.prioritize ||
         conversationData?.modelParameters?.prioritize || "balance";
-      const selectedModels = messageData?.sendConfig?.selectedModels ||
+      let selectedModels = messageData?.sendConfig?.selectedModels ||
         conversationData?.modelParameters?.selectedModels || null;
 
       // Read selfgrade setting from system config (defaults to true)
       let selfgradeEnabled = true; // Default: ON
+      let systemConfig: any;
       try {
         const systemConfigDoc = await db.collection("system")
           .doc("config")
           .get();
         if (systemConfigDoc.exists) {
           const configData = systemConfigDoc.data();
+          systemConfig = configData;
           // Default to true if field doesn't exist
           selfgradeEnabled = configData?.selfgrade !== false;
         }
@@ -1251,162 +1278,70 @@ export const processUserMessage = onDocumentCreated(
       // Note: processing flag already set atomically in transaction above
       // No need to set it again here
 
-      // 🔐 EUMPWU + Coopital: Get API key for this prompt
-      // Priority: jubileeMode → user key → try-before-pay → block
+      // 🔐 Who pays for this prompt (see accounting/payer.ts)
       const conversationUserId = conversationData?.userId;
-      let openRouterApiKey: string | null = null;
-      let isAnonymousPrompt = false;
+      if (!pays) throw new Error("Could not find who pays for this prompt");
+      const openRouterApiKey = pays.key;
+      const isAnonymousPrompt = pays.kind === "free";
+      logger.info("🔐 Who pays for this prompt", {conversationId, pays: pays.kind});
 
-      // 🎉 Check jubileeMode first - allows demos without auth complexity
-      const jubileeMode = await isJubileeModeEnabled();
-      if (jubileeMode) {
-        openRouterApiKey = process.env.OPENROUTER_API_KEY || null;
-        if (openRouterApiKey) {
-          logger.info("🎉 JubileeMode: Using global OR key for demo", {
+      if (pays.kind === "free") {
+        const byCouncil = throughGateway(messageData, systemConfig);
+        if ((!byCouncil && !pays.models?.length) || !(await takeFreePrompt(conversationUserId))) {
+          await promptFailed(conversationId, messageId, "FREE_USED_UP", FREE_USED_UP);
+          await lockRef.update({status: "failed_free_used_up"});
+          return;
+        }
+        const wanted = (selectedModels || []).map((m: any) => typeof m === "string" ? m : m.openrouterId);
+        if (byCouncil) {
+          const outcome = await askCouncil({
+            conversationId, promptId: messageId, userId: conversationUserId, message: messageData,
+            history: toChatMessages(conversationHistory), wanted, reasoningEffort, countWords, cleanup: cleanupMarkdown,
+          });
+          if (outcome === "cancelled") await handleCancellation(db, conversationId, "response");
+          return;
+        }
+        prioritize = "free";
+        selectedModels = freeSelection(wanted, pays.models || []);
+        targetCount = selectedModels.length;
+        logger.info("Free models for this prompt", {conversationId, selectedModels, offered: pays.models?.length});
+        messageData.sendConfig = {...messageData.sendConfig, prioritize, ais: targetCount, selectedModels};
+      }
+
+      if (pays.kind === "copilot" || pays.kind === "plans") {
+        const asked = {
+          conversationId, promptId: messageId, userId: conversationUserId, message: messageData,
+          history: toChatMessages(conversationHistory), reasoningEffort, countWords, cleanup: cleanupMarkdown,
+          wanted: (selectedModels || []).map((m: any) => typeof m === "string" ? m : m.openrouterId),
+        };
+        const outcome = pays.kind === "plans" ? await askPlans(asked) : await askCopilot({...asked, token: pays.token || ""});
+        if (outcome === "cancelled") await handleCancellation(db, conversationId, "response");
+        return;
+      }
+
+      // 💰 IONOFF COST: what the balance had used before this prompt, so that the page can work out what the prompt cost
+      if (pays.kind === "balance") {
+        try {
+          const keyInfo = (await db.doc(`users/${conversationUserId}/openRouter/keyInfo`).get()).data();
+          const prePromptOrUsage = (await getKeyDetails(keyInfo?.keyHash)).usage;
+          await db.collection("conversations")
+            .doc(conversationId)
+            .collection("messages")
+            .doc(messageId)
+            .update({prePromptOrUsage});
+        } catch (error: any) {
+          // Non-blocking - cost calculation will fall back to header estimates
+          logger.warn("Failed to capture pre-prompt OR usage", {
+            error: error.message,
             conversationId,
             messageId,
           });
         }
-      } else if (conversationUserId) {
-        openRouterApiKey = await getUserApiKey(conversationUserId);
-      }
-
-      // 🤝 Coopital try-before-pay: If user has no key, check if they have
-      // free prompts remaining (anonymous users get N free default-setting prompts)
-      if (!openRouterApiKey && conversationUserId) {
-        const systemAccountingDoc = await db.doc("system/accounting").get();
-        const tbpThreshold =
-          systemAccountingDoc.data()?.tryBeforePayThreshold || 0;
-
-        if (tbpThreshold > 0) {
-          // Check user's anonymous prompt count
-          const userStatsRef = db.doc(
-            `users/${conversationUserId}/accounting/stats`
-          );
-          const userStatsDoc = await userStatsRef.get();
-          const anonPromptCount =
-            userStatsDoc.data()?.anonymousPromptCount || 0;
-
-          if (anonPromptCount < tbpThreshold) {
-            // Allowed: use try-before-pay system key
-            const tbpKey = await getSystemFunctionalityKey("try-before-pay");
-            if (tbpKey) {
-              openRouterApiKey = tbpKey;
-              isAnonymousPrompt = true;
-
-              // Increment anonymous prompt count
-              await userStatsRef.set({
-                anonymousPromptCount: FieldValue.increment(1),
-              }, {merge: true});
-
-              logger.info("🤝 Coopital: Try-before-pay prompt allowed", {
-                conversationId,
-                userId: conversationUserId,
-                promptNumber: anonPromptCount + 1,
-                threshold: tbpThreshold,
-              });
-            }
-          } else {
-            logger.info("🤝 Coopital: Try-before-pay limit reached", {
-              conversationId,
-              userId: conversationUserId,
-              count: anonPromptCount,
-              threshold: tbpThreshold,
-            });
-          }
-        }
-      }
-
-      if (!openRouterApiKey) {
-        // EUMPWU ENFORCEMENT: User has no personal key and no free prompts
-        logger.error("🚫 EUMPWU: User has no OpenRouter key", {
-          conversationId,
-          messageId,
-          userId: conversationUserId || "unknown",
-        });
-
-        // Update conversation with error status
-        await db.collection("conversations").doc(conversationId).update({
-          processing: false,
-          lastError: "NO_PAYMENT",
-          lastErrorMessage: "Please add funds to your account to send prompts.",
-          lastErrorAt: new Date(),
-        });
-
-        // Update the message to indicate failure
-        await db.collection("conversations")
-          .doc(conversationId)
-          .collection("messages")
-          .doc(messageId)
-          .update({
-            status: "failed",
-            failureReason: "NO_PAYMENT",
-            failureMessage: "Please add funds to your account to send prompts.",
-          });
-
-        // Release the lock
-        await lockRef.update({status: "failed_no_payment"});
-
-        return; // Exit - user needs to pay first
-      }
-
-      logger.info("🔐 EUMPWU: Using user's personal OpenRouter key", {
-        conversationId,
-        userId: conversationUserId,
-      });
-
-      // 💰 IONOFF COST: Capture pre-prompt OR usage for accurate cost calculation
-      // This allows frontend to calculate ionoff response cost as (post - pre) delta
-      let prePromptOrUsage: number | null = null;
-      try {
-        // Get user's key hash from Firestore
-        const userKeyDoc = await db
-          .doc(`users/${conversationUserId}/openRouter/keyInfo`)
-          .get();
-        if (userKeyDoc.exists) {
-          const keyInfo = userKeyDoc.data();
-          if (keyInfo?.keyHash) {
-            const keyDetails = await getKeyDetails(keyInfo.keyHash);
-            prePromptOrUsage = keyDetails.usage;
-            logger.info("💰 Captured pre-prompt OR usage", {
-              conversationId,
-              messageId,
-              prePromptOrUsage,
-            });
-
-            // Store on the user prompt message for frontend cost calculation
-            await db.collection("conversations")
-              .doc(conversationId)
-              .collection("messages")
-              .doc(messageId)
-              .update({
-                prePromptOrUsage,
-              });
-          }
-        }
-      } catch (error: any) {
-        // Non-blocking - cost calculation will fall back to header estimates
-        logger.warn("Failed to capture pre-prompt OR usage", {
-          error: error.message,
-          conversationId,
-          messageId,
-        });
       }
 
       let topTModels: string[] = [];
       let availableModels: any[] = [];
       const modelCapabilities = new Map<string, any>();
-
-      // 🛡️ Cap anonymous try-before-pay prompts to max 3 AIs
-      const ANON_MAX_AIS = 3;
-      if (isAnonymousPrompt && selectedModels &&
-          Array.isArray(selectedModels) && selectedModels.length > ANON_MAX_AIS) {
-        logger.info("🛡️ Capping anonymous user AIs", {
-          requested: selectedModels.length,
-          capped: ANON_MAX_AIS,
-        });
-        selectedModels.length = ANON_MAX_AIS;
-      }
 
       // Use selectedModels if available, otherwise fetch from topModels
       if (selectedModels && Array.isArray(selectedModels) &&
@@ -1443,6 +1378,10 @@ export const processUserMessage = onDocumentCreated(
 
           // Set availableModels to FULL list from same tier for fallback
           availableModels = modelListsData?.[listKey]?.models || [];
+          if (pays.kind === "free") {
+            const known = new Map(availableModels.map((m: any) => [m.openrouterId, m]));
+            availableModels = (pays.models || []).map((id) => known.get(id) || {openrouterId: id, name: id});
+          }
 
           logger.info("Using pre-selected models with fallback pool", {
             selectedModels: topTModels,
@@ -1533,7 +1472,8 @@ export const processUserMessage = onDocumentCreated(
 
       // 🎯 Start prompt classification in parallel (non-blocking)
       // Uses workhorse model stack (Gemini API → OpenRouter fallback)
-      const classificationPromise = classifyUserPrompt(
+      // Not on free AI, where OpenRouter allows about 20 requests a minute
+      const classificationPromise = pays.kind === "free" ? null : classifyUserPrompt(
         messageData.content,
         conversationId,
         messageId,
@@ -1565,7 +1505,7 @@ export const processUserMessage = onDocumentCreated(
           targetCount,
           availableModels, // Pass full pool for retry+fallback
           selfgradeEnabled, // Pass self-grading system setting
-          isAnonymousPrompt // Coopital: flag anonymous try-before-pay prompts
+          isAnonymousPrompt // Free AI: no balance and no account of their own
         ),
         classificationPromise, // Non-blocking, errors already caught
       ]);
@@ -1576,6 +1516,13 @@ export const processUserMessage = onDocumentCreated(
         error: error instanceof Error ? error.message : String(error),
       });
 
+      if (pays && ["free", "copilot", "plans"].includes(pays.kind)) {
+        const {reason, words} = pays.kind === "free" ? freeFailure(error) : pays.kind === "plans" ? plansFailure(error) : copilotFailure(error);
+        await promptFailed(conversationId, messageId, reason, words)
+          .catch((saveError) => logger.error("Failed to save error message", {saveError}));
+        return;
+      }
+
       // Save error message to Firestore
       try {
         await db.collection("conversations")
@@ -1583,8 +1530,9 @@ export const processUserMessage = onDocumentCreated(
           .collection("messages")
           .add({
             role: "assistant",
-            content: "I'm experiencing technical difficulties. " +
-              "Please try again later.",
+            content: payer.getStore()?.kind === "own" ?
+              "None of the AIs answered on your OpenRouter account. It may be out of credit, or at the limit you set." :
+              "I'm experiencing technical difficulties. Please try again later.",
             timestamp: new Date(),
             isSynthesized: false,
           });
@@ -1615,6 +1563,22 @@ export const processUserMessage = onDocumentCreated(
     }
   }
 );
+
+/**
+ * Tells the visitor why there is no answer, and lets the next prompt be sent.
+ * @param {string} conversationId - Conversation ID
+ * @param {string} messageId - The prompt
+ * @param {string} reason - FREE_USED_UP, FREE_FAILED or COPILOT_FAILED, which the page looks for
+ * @param {string} words - What the visitor reads
+ * @return {Promise<void>}
+ */
+async function promptFailed(conversationId: string, messageId: string, reason: string, words: string): Promise<void> {
+  const conversation = getFirestore().collection("conversations").doc(conversationId);
+  const messages = conversation.collection("messages");
+  await messages.add({role: "assistant", content: words, timestamp: new Date(), isSynthesized: false});
+  await messages.doc(messageId).update({status: "failed", failureReason: reason, failureMessage: words});
+  await conversation.update({processing: false, lastProcessedAt: new Date(), lastError: reason, lastErrorMessage: words, lastErrorAt: new Date()});
+}
 
 /**
  * Normalize model ID by stripping API configuration suffixes
@@ -1806,8 +1770,8 @@ async function handleParallelQueries(
     messageData?.sendConfig?.instantJudging === true;
   const judgingSwitches = await readSwitches(db);
   const instantJudgingActive =
-    instantJudgingRequested && judgingSwitches.enabled;
-  if (instantJudgingRequested && !judgingSwitches.enabled) {
+    instantJudgingRequested && judgingSwitches.enabled && !onFreeModels();
+  if (instantJudgingRequested && !instantJudgingActive) {
     logger.info("Level 0 requested but system/instantJudging.enabled is " +
       "off; running as level 1");
     await db.collection("conversations").doc(conversationId)
@@ -2035,7 +1999,7 @@ async function handleParallelQueries(
       // All other models → OpenRouter
       const isGoogleModel = modelId.startsWith("google/");
       const webEnabled = messageData.webEnabled ?? true;
-      const googleApiKey = process.env.GOOGLE_API_KEY;
+      const googleApiKey = googleKey();
 
       let aiResponse: string;
       let reasoning: any = null;
@@ -2534,6 +2498,9 @@ async function handleParallelQueries(
   let fallbackRoundCount = 0;
   while (arrivedResponses.length < targetCount &&
          (failedModelIds.length > 0 || fallbackPool.length > 0)) {
+    // Two free answers are enough to go on with once the wait gets long
+    if (onFreeModels() && arrivedResponses.length >= 2 &&
+        Date.now() - startTime > FREE_WAIT_MS.answer) break;
     fallbackRoundCount++;
     logger.info(`🔄 Fallback round ${fallbackRoundCount} starting`, {
       currentSuccesses: arrivedResponses.length,
@@ -2928,7 +2895,8 @@ async function handleParallelQueries(
         selfgradeEnabled
       ));
     }
-  } else if (judgingSwitches.shadow && arrivedResponses.length >= 2) {
+  } else if (judgingSwitches.shadow && arrivedResponses.length >= 2 &&
+      payer.getStore()?.kind !== "own" && !onFreeModels()) {
     // 👤 SHADOW MODE: run the panel silently next to ordinary peer grading.
     // Started here without waiting so it runs alongside peer grading, and it
     // never throws: it must not delay or fail the real turn.
@@ -3013,7 +2981,7 @@ async function handleParallelQueries(
     ];
 
     // Wait for both T=2 grading tasks to complete
-    const t2Results = await Promise.allSettled(t2GradingTasks);
+    const t2Results = await patiently(Promise.allSettled(t2GradingTasks)) || [];
 
     logger.info("T=2 self-grading completed", {
       successfulTasks: t2Results.filter((r) => r.status === "fulfilled").length,
@@ -3289,8 +3257,10 @@ async function handleParallelQueries(
         fallbackPoolSize: gradingFallbackPool.length,
       });
 
-      // Implement fallback grader logic
-      if (gradingFallbackPool.length > 0) {
+      // Implement fallback grader logic. Not on free AI: more requests there
+      // only make OpenRouter refuse the ones that matter.
+      if (gradingFallbackPool.length > 0 &&
+          !onFreeModels()) {
         // Get the original task's parameters. A task that threw (e.g. every
         // API attempt failed) carries them on the error; before 2026-11 this
         // read null and silently skipped both fallback graders.
@@ -3480,7 +3450,7 @@ async function handleParallelQueries(
     totalGradingTasks: gradingPromises.length,
   });
 
-  const gradingResults = await Promise.all(gradingPromises);
+  const gradingResults = await Promise.all(gradingPromises.map(patiently));
 
   // 🛑 CHECK FOR CANCELLATION AFTER GRADING
   if (await checkCancellation(db, conversationId)) {
@@ -3866,6 +3836,16 @@ async function handleParallelQueries(
         lastProcessedAt: new Date(),
         phase1Complete: true, // Mark Phase 1 complete
       });
+    // Some graders may have failed. This tells the page that no more grades
+    // will come, so that it asks for the combined answer without them.
+    if (userPromptMessageId) {
+      await db.collection("conversations").doc(conversationId)
+        .collection("messages").doc(userPromptMessageId)
+        .update({gradingDone: true})
+        .catch((error: unknown) => {
+          logger.error("Failed to mark gradingDone", {error});
+        });
+    }
     logger.info(
       "✅ Phase 1 complete - processing flag cleared, " +
       "awaiting frontend synthesis trigger"
@@ -4616,7 +4596,8 @@ async function performResponseSynthesis(
   // 🔄 CHECK IF WE SHOULD USE TWIN MODEL FOR SYNTHESIS
   // Twins are used when: prioritize="intelligence" AND level 1 peer review
   // Level 1 = selfEvalEnabled=false, txtEnabled=false, plusHumanEnabled=false
-  const useTwin = shouldUseTwinForSynthesis(messageData);
+  // On free AI the twin could be a paid model, so there the winner itself writes.
+  const useTwin = !onFreeModels() && shouldUseTwinForSynthesis(messageData);
   let twinModelId: string | undefined;
 
   if (useTwin) {
@@ -5434,20 +5415,14 @@ async function performSelfEvaluation(
 
       // Call OpenRouter for grading with timeout
       try {
-        const response = await withTimeout(
-          fetch("https://openrouter.ai/api/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${openRouterApiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(requestBody),
+        const {data} = await withTimeout(
+          axios.post("https://openrouter.ai/api/v1/chat/completions", requestBody, {
+            headers: {"Authorization": `Bearer ${openRouterApiKey}`},
+            validateStatus: () => true,
           }),
           120000, // 2 minute timeout for API call
           `OpenRouter self-eval call for ${modelId}`
         );
-
-        const data = await response.json();
         const gradingResponse = data.choices?.[0]?.message?.content || "";
 
         logger.info("✅ Self-eval grading response received", {
@@ -6025,7 +6000,7 @@ async function callMasterEditor(
     // 🔀 ROUTING: Google models with web grounding → Direct Gemini API
     // All other models → OpenRouter
     const isGoogleModel = modelId.startsWith("google/");
-    const googleApiKey = process.env.GOOGLE_API_KEY;
+    const googleApiKey = googleKey();
 
     let content: string;
     let reasoning: any = null;
@@ -6134,7 +6109,7 @@ async function callMasterEditor(
       // Append :online for non-Google models with web grounding
       // Note: modelId should be actualModelId (no display suffixes)
       let targetModelId = modelId;
-      if (useWebSearch && !isGoogleModel) {
+      if (useWebSearch && (!isGoogleModel || !googleApiKey)) {
         targetModelId = `${modelId}:online`;
         logger.info("Appending :online suffix for synthesis web grounding", {
           modelId,
@@ -6683,7 +6658,7 @@ async function makeGradingApiCall(
 }> {
   // Append :online for web grounding
   let targetModelId = modelId;
-  if (webEnabled && !modelId.startsWith("google/")) {
+  if (webEnabled && (!modelId.startsWith("google/") || !googleKey())) {
     targetModelId = `${modelId}:online`;
   }
 
@@ -7187,7 +7162,7 @@ async function executeBatchGradingTask(
     // 🔀 ROUTING: Google models with web grounding → Direct Gemini API
     // All other models → OpenRouter
     const isGoogleModel = grader.modelId.startsWith("google/");
-    const googleApiKey = process.env.GOOGLE_API_KEY;
+    const googleApiKey = googleKey();
 
     let gradingResponse: string;
     let requestElapsedTime: number;
@@ -7537,6 +7512,22 @@ async function extractGradesWithGemini(
   openRouterApiKey: string,
   isSelfEval?: boolean
 ): Promise<any> {
+  // Free AI allows few requests, so a review that states its grades plainly
+  // is read right here
+  const plain = onFreeModels() ?
+    plainGrades(gradingResponse, candidateCount) : null;
+  if (plain) {
+    return {
+      grades: plain,
+      extractionContent: JSON.stringify(plain),
+      metadata: {
+        model: "none", provider: "none", attemptNumber: 0,
+        timestamp: new Date(), usage: {}, costUSD: 0, elapsedSeconds: 0,
+      },
+      apiRequestBody: {},
+    };
+  }
+
   // Build extraction prompt
   const extractionPrompt =
     "Extract the grades from this grading response and return ONLY " +
@@ -7985,7 +7976,7 @@ async function executeT2SelfGradingTask(
     // 🔀 ROUTING: Google models with web grounding → Direct Gemini API
     // All other models → OpenRouter
     const isGoogleModel = grader.modelId.startsWith("google/");
-    const googleApiKey = process.env.GOOGLE_API_KEY;
+    const googleApiKey = googleKey();
 
     let gradingContent: string;
     let usage: any;
@@ -8095,7 +8086,7 @@ async function executeT2SelfGradingTask(
 
       // Append :online for non-Google models with web grounding
       let targetModelId = grader.modelId;
-      if (webEnabled && !isGoogleModel) {
+      if (webEnabled && (!isGoogleModel || !googleApiKey)) {
         targetModelId = `${grader.modelId}:online`;
         logger.info("Appending :online suffix for T=2 self-grading", {
           graderModel: grader.modelId,
@@ -8481,7 +8472,7 @@ async function buildRequestBody(
   const isGoogleModel = modelId.startsWith("google/");
   let targetModelId = modelId;
 
-  if (webEnabled && !isGoogleModel) {
+  if (webEnabled && (!isGoogleModel || !googleKey())) {
     // Append :online for OpenAI, Anthropic, and other non-Google models
     targetModelId = `${modelId}:online`;
     logger.info("Appending :online suffix for web grounding", {
@@ -8525,7 +8516,7 @@ async function buildRequestBody(
 // T=1 workflow has been removed - all T values now use unified parallel queries
 
 // Cloud Function to get top models from Artificial Analysis
-export const getTopModels = onHttpRequest(async (req, res) => {
+export const getTopModels = maintenanceRequest({}, async (req, res) => {
   // Set CORS headers
   res.set("Access-Control-Allow-Origin", "*");
   res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -9673,7 +9664,7 @@ async function updateCacheWithCostData() {
 }
 
 // Export trigger for manual execution
-export const triggerUpdateCacheCost = onHttpRequest(
+export const triggerUpdateCacheCost = maintenanceRequest(
   {
     timeoutSeconds: 300,
     memory: "512MiB",
@@ -9704,7 +9695,7 @@ export const triggerUpdateCacheCost = onHttpRequest(
  * Query ranking history for a model
  * GET /getRankingHistory?modelId=openai/gpt-4&days=30
  */
-export const getRankingHistory = onHttpRequest(
+export const getRankingHistory = maintenanceRequest(
   {timeoutSeconds: 60, memory: "256MiB"},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -10118,7 +10109,7 @@ async function retryRateLimitedMatchesLogic() {
 }
 
 // Manual trigger for retrying rate-limited matches
-export const triggerRetryRateLimitedMatches = onHttpRequest(
+export const triggerRetryRateLimitedMatches = maintenanceRequest(
   {
     timeoutSeconds: 600,
     memory: "512MiB",
@@ -10146,7 +10137,7 @@ export const triggerRetryRateLimitedMatches = onHttpRequest(
 );
 
 // Manual trigger for match population (supports reset mode)
-export const triggerPopulateAllMatches = onHttpRequest(
+export const triggerPopulateAllMatches = maintenanceRequest(
   {timeoutSeconds: 600, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]}, // Longer timeout for bulk operation
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -11021,7 +11012,7 @@ export const updateTopModelsDaily = onSchedule(
 );
 
 // Manual trigger for updating top models (for testing/initialization)
-export const triggerUpdateTopModels = onHttpRequest(
+export const triggerUpdateTopModels = maintenanceRequest(
   {timeoutSeconds: 900, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]}, // 15 min for batch matching
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -11172,7 +11163,7 @@ ${orModelsList}
 
 Return ONLY valid JSON. No markdown, no code blocks.`;
 
-    // Step 4: Call top intelligence models for twin matching (coaching fallback hierarchy)
+    // Step 4: Call top intelligence models for twin matching (fallback hierarchy)
     // Twin matching requires nuanced judgment, so we use the best models available
     const googleApiKey = process.env.GOOGLE_API_KEY;
     // orKey already retrieved above (daily-lists system key)
@@ -11180,7 +11171,7 @@ Return ONLY valid JSON. No markdown, no code blocks.`;
       throw new Error("Google API key not configured for twin matching");
     }
 
-    // Use top intelligence models from the list itself (coaching fallback approach)
+    // Use top intelligence models from the list itself, one after the other
     // Extract Google models for direct API, others via OpenRouter
     const intelligenceModelChain: Array<{model: string; provider: "google" | "openrouter"}> = [];
     for (const topModel of topModels.slice(0, 3)) {
@@ -11203,7 +11194,7 @@ Return ONLY valid JSON. No markdown, no code blocks.`;
     // Add gemini-2.5-flash as final fallback
     intelligenceModelChain.push({model: "gemini-2.5-flash", provider: "google"});
 
-    logger.info("Using top intelligence models for twin matching (coaching hierarchy)", {
+    logger.info("Using top intelligence models for twin matching", {
       chain: intelligenceModelChain.map((m) => `${m.provider}:${m.model}`),
     });
 
@@ -11412,7 +11403,7 @@ export const updateTopTwinsDaily = onSchedule(
 );
 
 // Manual trigger for updating top twins
-export const triggerUpdateTopTwins = onHttpRequest(
+export const triggerUpdateTopTwins = maintenanceRequest(
   {
     timeoutSeconds: 300,
     memory: "512MiB",
@@ -11806,7 +11797,7 @@ export const updateSpeedyModelsDaily = onSchedule(
   }
 );
 // Manual trigger for updating speedy models
-export const triggerUpdateSpeedyModels = onHttpRequest(
+export const triggerUpdateSpeedyModels = maintenanceRequest(
   {timeoutSeconds: 540, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -12274,7 +12265,7 @@ export const updateBalancedModelsDaily = onSchedule(
 );
 
 // Manual trigger for updating balanced models
-export const triggerUpdateBalancedModels = onHttpRequest(
+export const triggerUpdateBalancedModels = maintenanceRequest(
   {timeoutSeconds: 900, memory: "512MiB", secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"]}, // 15 min for batch matching
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -12428,7 +12419,7 @@ export const updateValueModelsDaily = onSchedule(
 );
 
 // Manual trigger for updating value models
-export const triggerUpdateValueModels = onHttpRequest(
+export const triggerUpdateValueModels = maintenanceRequest(
   {timeoutSeconds: 120},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -12792,7 +12783,7 @@ export const updateOpenRouterModelsDaily = onSchedule(
 );
 
 // Manual trigger for updating OpenRouter models
-export const triggerUpdateOpenRouterModels = onHttpRequest(
+export const triggerUpdateOpenRouterModels = maintenanceRequest(
   {timeoutSeconds: 120, memory: "512MiB"}, // Higher limits for batch writes
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -13051,7 +13042,7 @@ export const updateBalancedFreeModelsDaily = onSchedule(
 );
 
 // Manual trigger for updating balanced free models
-export const triggerUpdateBalancedFreeModels = onHttpRequest(
+export const triggerUpdateBalancedFreeModels = maintenanceRequest(
   {timeoutSeconds: 540, memory: "512MiB"},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -13146,8 +13137,14 @@ async function updateUnifiedFreeModelsLogic() {
 
     logger.info(`Fetched ${balancedFreeModels.length} balanced free models`);
 
+    // OpenRouter withdraws free models all the time, and neither source above notices: keep what is offered today
+    const offered = await offeredFree();
+    if (!offered.length) throw new Error("OpenRouter's free models could not be read, so the list stays as it is");
+    const isOffered = new Set(offered.map((m) => m.id));
+    const stillFree = (m: any) => isOffered.has(m.openrouterId);
+
     // 5. Sort free AA models by composite score (intelligence + speed)
-    const sortedFreeWithAA = allModelsWithAAData.sort((a: any, b: any) =>
+    const sortedFreeWithAA = allModelsWithAAData.filter(stillFree).sort((a: any, b: any) =>
       a.compositeScore - b.compositeScore
     );
 
@@ -13176,7 +13173,7 @@ async function updateUnifiedFreeModelsLogic() {
 
     // 7. Then, add balanced free models (no AA), skipping used creators
     let addedFromBalancedFree = 0;
-    for (const model of balancedFreeModels) {
+    for (const model of balancedFreeModels.filter(stillFree)) {
       // Extract creator from name (format: "Creator: Model Name")
       const creator = model.name.split(":")[0]?.trim() || "Unknown";
 
@@ -13195,6 +13192,21 @@ async function updateUnifiedFreeModelsLogic() {
     logger.info(
       `Added ${addedFromBalancedFree} models from balanced free list`
     );
+
+    // Few models are free on any day, so the rest follows: other models of the same creators, and ones without a ranking yet
+    const listed = new Set(unifiedList.map((m) => m.openrouterId));
+    for (const {id, name, context_length: contextLength} of offered) {
+      if (listed.has(id)) continue;
+      const known = [...sortedFreeWithAA, ...balancedFreeModels].find((m: any) => m.openrouterId === id);
+      const creator = known?.modelCreator || name.split(":")[0]?.trim() || "Unknown";
+      unifiedList.push({
+        ...(known || {openrouterId: id, name, contextLength: contextLength || null}),
+        modelCreator: creator,
+        rankingSource: known?.compositeScore != null ? "aa" : "hf_context",
+        rankingMethod: "Offered for free today",
+      });
+      usedCreators.add(creator);
+    }
 
     // 8. Store unified list
     await db.collection("system").doc("modelLists").set({
@@ -13243,7 +13255,7 @@ export const updateUnifiedFreeModelsDaily = onSchedule(
   }
 );
 // Manual trigger for updating unified free models
-export const triggerUpdateUnifiedFreeModels = onHttpRequest(
+export const triggerUpdateUnifiedFreeModels = maintenanceRequest(
   {timeoutSeconds: 540, memory: "256MiB"},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -13276,7 +13288,7 @@ export const updateCostTiersDaily = onSchedule(
     await calculateCostTiersLogic();
   }
 );
-export const triggerUpdateCostTiers = onHttpRequest(
+export const triggerUpdateCostTiers = maintenanceRequest(
   {timeoutSeconds: 540, memory: "256MiB"},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -13325,6 +13337,9 @@ export const batchAggregateGrades = onCall(
         "invalid-argument",
         "conversationId and userId are required"
       );
+    }
+    if (request.auth?.uid !== userId) {
+      throw new HttpsError("permission-denied", "Not your conversation");
     }
 
     logger.info("Starting batch grade aggregation", {
@@ -13976,7 +13991,7 @@ export const batchAggregateGrades = onCall(
  * Debug endpoint to check what self-eval data exists in Firestore
  * Usage: GET https://.../debugSelfEvalData?conversationId=xxx
  */
-export const debugSelfEvalData = onHttpRequest(
+export const debugSelfEvalData = maintenanceRequest(
   {timeoutSeconds: 60, memory: "256MiB"},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -14049,7 +14064,7 @@ export const debugSelfEvalData = onHttpRequest(
  * Useful when indexes were missing during initial writes
  * Usage: POST https://.../triggerReaggregateSelfEval?prioritySetting=speed
  */
-export const triggerReaggregateSelfEval = onHttpRequest(
+export const triggerReaggregateSelfEval = maintenanceRequest(
   {timeoutSeconds: 300, memory: "512MiB"},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
@@ -14215,6 +14230,10 @@ export const triggerSynthesis = onCall(
         "conversationId and userId are required"
       );
     }
+    // It runs on this person's account, so nobody else may ask for it
+    if (request.auth?.uid !== userId) {
+      throw new HttpsError("permission-denied", "Not your conversation");
+    }
 
     const db = getFirestore();
 
@@ -14359,29 +14378,11 @@ export const triggerSynthesis = onCall(
         prioritySetting,
       });
 
-      // 🔐 EUMPWU: Get user's personal OpenRouter API key
-      // 🎉 JubileeMode: Use global key for demos
-      // 🤝 Coopital: Fall back to try-before-pay key for anonymous users
-      let openRouterApiKey = await getUserApiKey(userId);
-      openRouterApiKey = await getEffectiveApiKey(openRouterApiKey);
-
-      if (!openRouterApiKey) {
-        // Try the try-before-pay system key as fallback
-        const tbpKey = await getSystemFunctionalityKey("try-before-pay");
-        if (tbpKey) {
-          openRouterApiKey = tbpKey;
-          logger.info("🤝 triggerSynthesis: Using try-before-pay key", {userId});
-        }
-      }
-
-      if (!openRouterApiKey) {
-        throw new HttpsError(
-          "failed-precondition",
-          "User has no OpenRouter key - please add funds"
-        );
-      }
-
-      logger.info("🔐 triggerSynthesis using OR key", {userId});
+      // 🔐 Who pays (see accounting/payer.ts)
+      const pays = await payerFor(userId);
+      payer.enterWith(pays);
+      const openRouterApiKey = pays.key;
+      logger.info("🔐 triggerSynthesis", {userId, pays: pays.kind});
 
       const skipPause = skipTxtPause === true;
 
@@ -14706,39 +14707,57 @@ export const triggerSynthesis = onCall(
         modelUsed: aiResponses[0]?.displayedModelId,
       });
 
-      // History comes from the server-side builder so synthesis sees the
-      // same pinned, compacted prefix the response and grading calls saw.
-      // The client copy is only a fallback.
-      let synthesisHistory: Array<{role: string; content: string}> =
-        conversationHistory || [];
-      try {
-        synthesisHistory = await fetchConversationHistory(conversationId, db, {
-          currentUserPromptId: userPromptMessageId,
-          compaction: "read",
-          userId,
+      // On free AI and on a Copilot plan the combined answer is part of the run that answered the prompt
+      const council = await councilAnswer(conversationId, userPromptMessageId);
+      let writer = {shown: aiResponses[0]?.displayedModelId, model: aiResponses[0]?.modelId};
+      let synthesisResult: any;
+      if (council) {
+        if (council.text && council.model) {
+          writer = {shown: await getDisplayedModelID(council.model, reasoningEffort), model: council.model};
+        }
+        // Without a combined answer, the best answer stands
+        synthesisResult = {
+          finalResponse: council.text ? cleanupMarkdown(council.text) : aiResponses[0].content,
+          numAlternatives: aiResponses.length, totalCost: 0,
+          totalUsage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0},
+          elapsedSeconds: Math.round((Date.now() - synthesizingTimestamp.getTime()) / 1000),
+          synthesisApiCall: null, synthesisPromptVersion: COUNCIL_PROMPTS,
+        };
+      } else {
+        // History comes from the server-side builder so synthesis sees the
+        // same pinned, compacted prefix the response and grading calls saw.
+        // The client copy is only a fallback.
+        let synthesisHistory: Array<{role: string; content: string}> =
+          conversationHistory || [];
+        try {
+          synthesisHistory = await fetchConversationHistory(conversationId, db, {
+            currentUserPromptId: userPromptMessageId,
+            compaction: "read",
+            userId,
+          });
+        } catch (historyError) {
+          logger.warn("Synthesis: server history failed, using client copy", {
+            conversationId,
+            error: historyError instanceof Error ?
+              historyError.message : String(historyError),
+          });
+        }
+        logger.info("Starting synthesis", {
+          clientHistoryLength: (conversationHistory || []).length,
+          serverHistoryLength: synthesisHistory.length,
         });
-      } catch (historyError) {
-        logger.warn("Synthesis: server history failed, using client copy", {
+        synthesisResult = await performResponseSynthesis(
+          aiResponses, // Already ranked by client
+          messageData,
+          openRouterApiKey,
+          reasoningEffort || "default",
           conversationId,
-          error: historyError instanceof Error ?
-            historyError.message : String(historyError),
-        });
+          db,
+          synthesisHistory,
+          gradingPromptVersion,
+          userPromptMessageId // 🎯 Pass for linking synthesis messages to prompts
+        );
       }
-      logger.info("Starting synthesis", {
-        clientHistoryLength: (conversationHistory || []).length,
-        serverHistoryLength: synthesisHistory.length,
-      });
-      const synthesisResult = await performResponseSynthesis(
-        aiResponses, // Already ranked by client
-        messageData,
-        openRouterApiKey,
-        reasoningEffort || "default",
-        conversationId,
-        db,
-        synthesisHistory,
-        gradingPromptVersion,
-        userPromptMessageId // 🎯 Pass for linking synthesis messages to prompts
-      );
 
       // Build ionoff version
       const synthesisPromptVersion = synthesisResult.synthesisPromptVersion;
@@ -14757,13 +14776,15 @@ export const triggerSynthesis = onCall(
         costUSD: synthesisResult.totalCost,
         synthesizing: false, // Synthesis complete
         ionoffVersion,
+        modelUsed: writer.shown,
+        actualModelId: writer.model,
         debug: {
           responseTokens: synthesisResult.totalUsage.completion_tokens,
           promptTokens: synthesisResult.totalUsage.prompt_tokens,
           totalTokens: synthesisResult.totalUsage.total_tokens,
           costUSD: synthesisResult.totalCost,
-          modelUsed: aiResponses[0]?.displayedModelId,
-          actualModelId: aiResponses[0]?.modelId,
+          modelUsed: writer.shown,
+          actualModelId: writer.model,
           numAlternatives: synthesisResult.numAlternatives,
           elapsedSeconds: synthesisResult.elapsedSeconds,
           synthesisMethods: ["synthesis-new-plain"],
@@ -15025,6 +15046,10 @@ export const triggerSelfEval = onCall(
         "conversationId, userId, and ionoffMessageId are required"
       );
     }
+    // It runs on this person's account, so nobody else may ask for it
+    if (request.auth?.uid !== userId) {
+      throw new HttpsError("permission-denied", "Not your conversation");
+    }
 
     const db = getFirestore();
 
@@ -15106,29 +15131,11 @@ export const triggerSelfEval = onCall(
     });
 
     try {
-      // 🔐 EUMPWU: Get user's personal OpenRouter API key
-      // 🎉 JubileeMode: Use global key for demos
-      // 🤝 Coopital: Fall back to try-before-pay key for anonymous users
-      let openRouterApiKey = await getUserApiKey(userId);
-      openRouterApiKey = await getEffectiveApiKey(openRouterApiKey);
-
-      if (!openRouterApiKey) {
-        // Try the try-before-pay system key as fallback
-        const tbpKey = await getSystemFunctionalityKey("try-before-pay");
-        if (tbpKey) {
-          openRouterApiKey = tbpKey;
-          logger.info("🤝 triggerSelfEval: Using try-before-pay key", {userId});
-        }
-      }
-
-      if (!openRouterApiKey) {
-        throw new HttpsError(
-          "failed-precondition",
-          "User has no OpenRouter key - please add funds"
-        );
-      }
-
-      logger.info("🔐 triggerSelfEval using OR key", {userId});
+      // 🔐 Who pays (see accounting/payer.ts)
+      const pays = await payerFor(userId);
+      payer.enterWith(pays);
+      const openRouterApiKey = pays.key;
+      logger.info("🔐 triggerSelfEval", {userId, pays: pays.kind});
 
       // Fetch synthesis variant messages from Firestore
       // 🎯 FIX: Filter by userPromptMessageId to only get THIS
@@ -15301,7 +15308,8 @@ export const triggerSelfEval = onCall(
  * Usage: Call from Firebase Console or CLI:
  *   firebase functions:call cleanupIonoffVersions
  */
-export const cleanupIonoffVersions = onCall(
+export const cleanupIonoffVersions = maintenanceCall(
+  {},
   async (request) => {
     logger.info("🧹 cleanupIonoffVersions called", {
       uid: request.auth?.uid,
@@ -15416,11 +15424,6 @@ import {
   extractCostFromOpenRouterResponse,
 } from "./accounting/costLogger";
 import {
-  handleStripeWebhook,
-  createCheckoutSession,
-  completePaymentSignIn,
-} from "./accounting/stripeWebhook";
-import {
   logOpenRouterRefill,
   getAccountingDashboard,
   manualAdjustment,
@@ -15431,238 +15434,9 @@ import {
 } from "./accounting/accountLinking";
 
 /**
- * Stripe Webhook Handler
- * Processes Stripe events (contributions, refunds)
- * PUBLIC endpoint - Stripe will call this
- */
-export const stripeWebhook = onHttpRequest(
-  {
-    timeoutSeconds: 60,
-    memory: "256MiB",
-    cors: false, // Stripe doesn't need CORS
-  },
-  async (request, response) => {
-    try {
-      // Get raw body and signature
-      const signatureHeader = request.headers["stripe-signature"];
-      const signature = Array.isArray(signatureHeader) ?
-        signatureHeader[0] : signatureHeader;
-
-      if (!signature) {
-        response.status(400).send("Missing Stripe signature");
-        return;
-      }
-
-      // Get raw body (for signature verification)
-      const rawBody = (request as any).rawBody ||
-        JSON.stringify(request.body);
-
-      // Process webhook
-      const result = await handleStripeWebhook(rawBody, signature);
-
-      logger.info("Stripe webhook processed", result);
-      response.status(200).json(result);
-    } catch (error: any) {
-      logger.error("Stripe webhook error", {error: error.message});
-      const errMsg = `Webhook Error: ${error.message}`;
-      response.status(400).send(errMsg);
-    }
-  }
-);
-
-/**
- * Create Stripe Checkout Session
+ * Check User Balance
  * Callable function from frontend
- */
-export const createContributeCheckout = onCall(
-  {
-    timeoutSeconds: 30,
-    memory: "256MiB",
-  },
-  async (request) => {
-    try {
-      const {amount, successUrl, cancelUrl} = request.data;
-      const userId = request.auth?.uid || "anonymous";
-
-      if (!amount || amount <= 0) {
-        const errMsg = "Amount must be positive";
-        throw new HttpsError("invalid-argument", errMsg);
-      }
-
-      // Create checkout session
-      const session = await createCheckoutSession({
-        amount: Math.round(amount * 100), // Convert to cents
-        userId,
-        successUrl,
-        cancelUrl,
-      });
-
-      return {
-        success: true,
-        sessionId: session.sessionId,
-        url: session.url,
-      };
-    } catch (error: any) {
-      logger.error("Create checkout error", {error: error.message});
-      const errMsg = `Failed to create checkout: ${error.message}`;
-      throw new HttpsError("internal", errMsg);
-    }
-  }
-);
-
-/**
- * Complete Payment Sign-In
- * Called after Stripe payment redirect to auto-sign in the user
- * Returns a Firebase custom auth token
- */
-export const completeStripeSignIn = onCall(
-  {
-    timeoutSeconds: 30,
-    memory: "256MiB",
-  },
-  async (request) => {
-    try {
-      const {sessionId} = request.data;
-
-      if (!sessionId) {
-        throw new HttpsError("invalid-argument", "Session ID required");
-      }
-
-      const result = await completePaymentSignIn(sessionId);
-
-      if (!result.success) {
-        throw new HttpsError("failed-precondition", result.message || "Sign-in failed");
-      }
-
-      return result;
-    } catch (error: any) {
-      logger.error("Complete stripe sign-in error", {error: error.message});
-      if (error instanceof HttpsError) throw error;
-      throw new HttpsError("internal", "Failed to complete sign-in");
-    }
-  }
-);
-
-/**
- * Record PayPal Pledge
- * Callable function from frontend
- * Records a pledge amount when user opens PayPal.me
- */
-export const recordPaypalPledge = onCall(
-  {
-    timeoutSeconds: 30,
-    memory: "256MiB",
-  },
-  async (request) => {
-    try {
-      const {amount} = request.data;
-      const userId = request.auth?.uid || "anonymous";
-
-      if (!amount || amount <= 0) {
-        throw new HttpsError("invalid-argument", "Amount must be positive");
-      }
-
-      if (amount > 1000) {
-        throw new HttpsError("invalid-argument", "Maximum pledge is $1000");
-      }
-
-      const db = getFirestore();
-      const timestamp = Timestamp.now();
-
-      // 1. Update system accounting - increment paypalPledged
-      const accountingRef = db.doc("system/accounting");
-      const accountingDoc = await accountingRef.get();
-
-      if (!accountingDoc.exists) {
-        throw new HttpsError("failed-precondition", "System not initialized");
-      }
-
-      const accounting = accountingDoc.data();
-      const newPledged = (accounting?.paypalPledged || 0) + amount;
-
-      await accountingRef.update({
-        paypalPledged: FieldValue.increment(amount),
-        updatedAt: timestamp,
-      });
-
-      // 2. Calculate display balance for history
-      const openRouterBalance = accounting?.openRouterBalance || 0;
-      const virtualPool = accounting?.virtualStripePool || 0;
-      const adjustment = accounting?.balanceAdjustment || 0;
-      const displayBalance = openRouterBalance + virtualPool +
-        adjustment + newPledged;
-
-      // 3. Save history point for sparkline
-      const historyId = timestamp.toDate().toISOString();
-      await db.doc(`system/accounting/history/${historyId}`).set({
-        timestamp,
-        displayBalance,
-        openRouterBalance,
-        virtualStripePool: virtualPool,
-        totalSpent: accounting?.totalSpent || 0,
-        active: true,
-      });
-
-      // 4. Log the pledge for audit trail
-      const pledgeId = `${Date.now()}-${userId.substring(0, 8)}`;
-      await db.doc(`system/accounting/pledges/${pledgeId}`).set({
-        pledgeId,
-        amount,
-        userId,
-        timestamp,
-        source: "paypal",
-        status: "pledged",
-      });
-
-      // 5. Update user stats if logged in
-      if (userId !== "anonymous") {
-        const userStatsRef = db.doc(`users/${userId}/accounting/stats`);
-        const userStatsDoc = await userStatsRef.get();
-
-        if (userStatsDoc.exists) {
-          const stats = userStatsDoc.data();
-          const newContrib = (stats?.totalContributions || 0) + amount;
-          await userStatsRef.update({
-            totalContributions: FieldValue.increment(amount),
-            contributionCount: FieldValue.increment(1),
-            lastContributionAt: timestamp,
-            impact: newContrib - (stats?.totalCosts || 0),
-          });
-        } else {
-          await userStatsRef.set({
-            totalContributions: amount,
-            contributionCount: 1,
-            lastContributionAt: timestamp,
-            totalCosts: 0,
-            impact: amount,
-            lastCostUpdate: timestamp,
-          });
-        }
-      }
-
-      logger.info("PayPal pledge recorded", {
-        amount,
-        userId,
-        newBalance: displayBalance,
-      });
-
-      return {
-        success: true,
-        newBalance: displayBalance,
-      };
-    } catch (error: any) {
-      logger.error("Record pledge error", {error: error.message});
-      if (error instanceof HttpsError) throw error;
-      throw new HttpsError("internal", "Failed to record pledge");
-    }
-  }
-);
-
-/**
- * Check User Balance (EUMPWU - Each User Must Pay What They Use)
- * Callable function from frontend
- * Returns user's personal OpenRouter balance and whether they can send prompts
- * Also auto-redeems any available gift if balance is insufficient
+ * Returns what is left of the user's ionoff balance, and whether they can send prompts without an account of their own
  */
 export const checkUserBalanceEndpoint = onCall(
   {
@@ -15682,6 +15456,7 @@ export const checkUserBalanceEndpoint = onCall(
         const tsJ = sysJ?.openRouterManagementUpdatedAt;
         return {
           success: true,
+          pays: "balance",
           canSend: true,
           balance: 999, // Synthetic high balance for demo mode
           limit: 999,
@@ -15703,7 +15478,6 @@ export const checkUserBalanceEndpoint = onCall(
       }
 
       const userId = request.auth?.uid;
-      const userEmail = request.auth?.token?.email;
 
       if (!userId) {
         // Unauthenticated users cannot send prompts
@@ -15723,7 +15497,7 @@ export const checkUserBalanceEndpoint = onCall(
           totalStripeFees: 0,
           totalOpenRouterTax: 0,
           totalOpenRouterCosts: 0,
-          message: "Please sign in and add funds to use ionoff.",
+          message: "The page is still signing in. Try again in a moment.",
           openRouterManagementRemaining:
             typeof rem0 === "number" ? rem0 : null,
           openRouterManagementDelta:
@@ -15733,76 +15507,8 @@ export const checkUserBalanceEndpoint = onCall(
         };
       }
 
-      let result = await checkUserBalance(userId);
+      let result: Awaited<ReturnType<typeof checkUserBalance>> = await checkUserBalance(userId);
       const db = getFirestore();
-      let giftRedeemed = false;
-      let giftAmount = 0;
-
-      // 🎁 Auto-redeem gift if balance is insufficient and user has email
-      if (!result.canSend && userEmail) {
-        const normalizedEmail = userEmail.toLowerCase().trim();
-        const giftRef = db.doc(`system/accounting/gifts/${normalizedEmail}`);
-        const giftDoc = await giftRef.get();
-
-        if (giftDoc.exists) {
-          const giftData = giftDoc.data();
-          if (giftData && giftData.amount > 0) {
-            giftAmount = giftData.amount;
-            logger.info("🎁 Auto-redeeming gift during balance check", {
-              userId,
-              email: normalizedEmail,
-              giftAmount,
-            });
-
-            // Check if user has existing key
-            const existingKeyDoc = await db
-              .doc(`users/${userId}/openRouter/keyInfo`)
-              .get();
-
-            if (existingKeyDoc.exists) {
-              // Add to existing key
-              await addFundsToUserKey(userId, giftAmount);
-            } else {
-              // Provision new key
-              await provisionUserKey(userId, giftAmount);
-            }
-
-            // Zero out the gift (mark as claimed)
-            await giftRef.update({
-              amount: 0,
-              claimedAt: admin.firestore.Timestamp.now(),
-              claimedByUid: userId,
-              originalAmount: giftAmount,
-              autoRedeemed: true,
-            });
-
-            // Update user accounting stats
-            const userStatsRef = db.doc(`users/${userId}/accounting/stats`);
-            await userStatsRef.set({
-              totalContributions: admin.firestore.FieldValue.increment(
-                giftAmount
-              ),
-              totalContributionsGross: admin.firestore.FieldValue.increment(
-                giftAmount
-              ),
-              lastContributionAt: admin.firestore.Timestamp.now(),
-              lastGiftAt: admin.firestore.Timestamp.now(),
-            }, {merge: true});
-
-            giftRedeemed = true;
-
-            // Re-check balance after gift redemption
-            result = await checkUserBalance(userId);
-            logger.info("🎁 Gift auto-redeemed, new balance", {
-              userId,
-              email: normalizedEmail,
-              giftAmount,
-              newBalance: result.balance,
-              canSend: result.canSend,
-            });
-          }
-        }
-      }
 
       // Fetch user stats for fee transparency and coopital
       const userStatsDoc = await db.doc(`users/${userId}/accounting/stats`).get();
@@ -15812,23 +15518,13 @@ export const checkUserBalanceEndpoint = onCall(
       const systemDoc = await db.doc("system/accounting").get();
       const systemData = systemDoc.exists ? systemDoc.data() : null;
 
-      // 🤝 Coopital try-before-pay: If user can't send (no key / no balance),
-      // check if they still have free prompts remaining
-      if (!result.canSend) {
-        const tbpThreshold = systemData?.tryBeforePayThreshold || 0;
-        const anonPromptCount = userStats?.anonymousPromptCount || 0;
-        if (tbpThreshold > 0 && anonPromptCount < tbpThreshold) {
-          logger.info("🤝 Coopital: Try-before-pay allows sending", {
-            userId,
-            anonPromptCount,
-            tbpThreshold,
-          });
-          result = {
-            ...result,
-            canSend: true,
-          };
-        }
+      // Without a balance, free AI answers, as far as today's goes
+      const pays = result.canSend ? "balance" : "free";
+      if (pays === "free") {
+        const canSend = await freeLeft(userId) > 0;
+        result = {...result, canSend, message: canSend ? undefined : FREE_USED_UP};
       }
+      const seats = pays === "free" ? await freeSeats(request.data?.region === "eea") : [];
 
       // Coopital computation
       const systemTotalAiUsage = systemData?.totalAiUsage || 0;
@@ -15858,25 +15554,20 @@ export const checkUserBalanceEndpoint = onCall(
       const orDel = systemData?.openRouterManagementDelta;
       const orUpd = systemData?.openRouterManagementUpdatedAt;
 
-      // 🛡️ Cap AIs for anonymous try-before-pay users
-      const hasKey = result.balance > 0 || result.limit > 0;
-      const isTryBeforePay = !hasKey && result.canSend;
-      const maxAis = isTryBeforePay ? 3 : null; // null = no cap
+      const maxAis = pays === "free" ? FREE_MAX_AIS : null; // null = no cap
 
       return {
         success: true,
         hasKey: result.balance > 0 || result.limit > 0,
         ...result,
-        // Anonymous user caps
+        pays,
+        ...(seats.length && {seats}),
         maxAis,
         // Fee transparency fields
         totalPaid: userStats?.totalContributionsGross || result.limit || 0,
         totalStripeFees: userStats?.totalStripeFees || 0,
         totalOpenRouterTax: userStats?.totalOpenRouterTax || 0,
         totalOpenRouterCosts: result.usage || 0,
-        // Gift redemption info
-        giftRedeemed,
-        giftAmount: giftRedeemed ? giftAmount : undefined,
         // Coopital fields
         coopitalShare,
         coopitalValue,
@@ -15948,7 +15639,7 @@ export const getUserOpenRouterKey = onCall(
         return {
           success: false,
           hasKey: false,
-          message: "No API key found. Please add funds first.",
+          message: "No ionoff balance.",
         };
       }
 
@@ -16070,6 +15761,12 @@ export const linkAnonymousAccount = onCall(
         };
       }
 
+      // The page names the account it had before the sign-in. Only one nobody signed in to may be taken over: ids are no secret.
+      const before = await getAuth().getUser(anonymousUid).catch(() => null);
+      if (!before || before.email || before.providerData.length) {
+        throw new HttpsError("permission-denied", "That account belongs to somebody.");
+      }
+
       logger.info("Linking anonymous account", {
         anonymousUid,
         emailUid: userId,
@@ -16093,9 +15790,7 @@ export const linkAnonymousAccount = onCall(
 
 /**
  * Check if Email Can Receive Magic Link
- * Returns true if email is either:
- * 1. An existing user (has completed Stripe payment)
- * 2. In the gifts collection with amount > 0
+ * Returns true if the email belongs to an existing user
  */
 export const canSendMagicLink = onCall(
   {
@@ -16111,9 +15806,8 @@ export const canSendMagicLink = onCall(
       }
 
       const normalizedEmail = email.toLowerCase().trim();
-      const db = getFirestore();
 
-      // Check 1: Does this email have a Firebase Auth account? (existing user)
+      // Does this email have a Firebase Auth account?
       try {
         await admin.auth().getUserByEmail(normalizedEmail);
         logger.info("canSendMagicLink: existing user found", {email: normalizedEmail});
@@ -16125,27 +15819,8 @@ export const canSendMagicLink = onCall(
         if (authError.code !== "auth/user-not-found") {
           throw authError;
         }
-        // User not found - continue to check gifts
       }
 
-      // Check 2: Is this email in the gifts collection?
-      const giftDoc = await db.doc(`system/accounting/gifts/${normalizedEmail}`).get();
-      if (giftDoc.exists) {
-        const giftData = giftDoc.data();
-        if (giftData && giftData.amount > 0) {
-          logger.info("canSendMagicLink: gift found", {
-            email: normalizedEmail,
-            amount: giftData.amount,
-          });
-          return {
-            canSend: true,
-            reason: "gift",
-            giftAmount: giftData.amount,
-          };
-        }
-      }
-
-      // Neither existing user nor gift
       logger.info("canSendMagicLink: not recognized", {email: normalizedEmail});
       return {
         canSend: false,
@@ -16160,166 +15835,16 @@ export const canSendMagicLink = onCall(
 );
 
 /**
- * Redeem Gift If Exists
- * Called after magic link sign-in to check and redeem any gift
- * Creates OpenRouter sub-key with gift amount if gift exists
- * OR adds gift amount to existing key if user already has one
+ * Gifts are no longer handed out. Pages opened before that still ask after a sign-in.
  */
-export const redeemGiftIfExists = onCall(
-  {
-    timeoutSeconds: 30,
-    memory: "256MiB",
-  },
-  async (request) => {
-    try {
-      const userId = request.auth?.uid;
-      const userEmail = request.auth?.token?.email;
-
-      if (!userId || !userEmail) {
-        throw new HttpsError(
-          "unauthenticated",
-          "Must be authenticated with email"
-        );
-      }
-
-      const normalizedEmail = userEmail.toLowerCase().trim();
-      const db = getFirestore();
-
-      // Check for gift first
-      const giftRef = db.doc(`system/accounting/gifts/${normalizedEmail}`);
-      const giftDoc = await giftRef.get();
-
-      if (!giftDoc.exists) {
-        logger.info("redeemGiftIfExists: no gift found", {
-          email: normalizedEmail,
-        });
-        return {
-          redeemed: false,
-          reason: "no_gift",
-        };
-      }
-
-      const giftData = giftDoc.data();
-      if (!giftData || giftData.amount <= 0) {
-        logger.info("redeemGiftIfExists: gift already claimed or zero", {
-          email: normalizedEmail,
-        });
-        return {
-          redeemed: false,
-          reason: "gift_already_claimed",
-        };
-      }
-
-      const giftAmount = giftData.amount;
-
-      // Check if user already has an OpenRouter key
-      const existingKeyDoc = await db
-        .doc(`users/${userId}/openRouter/keyInfo`)
-        .get();
-
-      if (existingKeyDoc.exists) {
-        // User has existing key - ADD gift amount to their existing balance
-        logger.info("redeemGiftIfExists: adding gift to existing OR key", {
-          userId,
-          email: normalizedEmail,
-          amount: giftAmount,
-        });
-
-        const result = await addFundsToUserKey(userId, giftAmount);
-
-        // Zero out the gift (mark as claimed)
-        await giftRef.update({
-          amount: 0,
-          claimedAt: admin.firestore.Timestamp.now(),
-          claimedByUid: userId,
-          originalAmount: giftAmount,
-        });
-
-        // Update user accounting stats
-        const userStatsRef = db.doc(`users/${userId}/accounting/stats`);
-        await userStatsRef.set({
-          totalContributions: admin.firestore.FieldValue.increment(giftAmount),
-          totalContributionsGross: admin.firestore.FieldValue.increment(
-            giftAmount
-          ),
-          lastContributionAt: admin.firestore.Timestamp.now(),
-          lastGiftAt: admin.firestore.Timestamp.now(),
-        }, {merge: true});
-
-        logger.info("redeemGiftIfExists: gift added to existing key", {
-          userId,
-          email: normalizedEmail,
-          amount: giftAmount,
-          newLimit: result.newLimit,
-          newBalance: result.balance,
-        });
-
-        return {
-          redeemed: true,
-          amount: giftAmount,
-          newBalance: result.balance,
-          message: `Gift of $${giftAmount.toFixed(2)} added to your account!`,
-        };
-      }
-
-      // User has no key - provision new one with gift amount
-      logger.info("redeemGiftIfExists: provisioning OR key with gift", {
-        userId,
-        email: normalizedEmail,
-        amount: giftAmount,
-      });
-
-      const keyInfo = await provisionUserKey(userId, giftAmount);
-
-      // Zero out the gift (mark as claimed)
-      await giftRef.update({
-        amount: 0,
-        claimedAt: admin.firestore.Timestamp.now(),
-        claimedByUid: userId,
-        originalAmount: giftAmount,
-      });
-
-      // Create user accounting stats
-      const userStatsRef = db.doc(`users/${userId}/accounting/stats`);
-      await userStatsRef.set({
-        totalContributions: giftAmount,
-        totalContributionsGross: giftAmount, // Gift has no fees
-        totalStripeFees: 0,
-        totalOpenRouterTax: 0,
-        contributionCount: 1,
-        lastContributionAt: admin.firestore.Timestamp.now(),
-        totalCosts: 0,
-        impact: giftAmount,
-        lastCostUpdate: admin.firestore.Timestamp.now(),
-        source: "gift",
-      });
-
-      logger.info("redeemGiftIfExists: gift redeemed successfully", {
-        userId,
-        email: normalizedEmail,
-        amount: giftAmount,
-        keyLabel: keyInfo.keyLabel,
-      });
-
-      return {
-        redeemed: true,
-        amount: giftAmount,
-        message: `Gift of $${giftAmount.toFixed(2)} redeemed successfully!`,
-      };
-    } catch (error: any) {
-      logger.error("redeemGiftIfExists error", {error: error.message});
-      if (error instanceof HttpsError) throw error;
-      throw new HttpsError("internal", "Failed to redeem gift");
-    }
-  }
-);
+export const redeemGiftIfExists = onCall(async () => ({redeemed: false, reason: "no_gift"}));
 
 /**
  * Get System Balance
  * Callable function from frontend
  * Returns current display balance for status bar
  */
-export const getSystemBalance = onCall(
+export const getSystemBalance = maintenanceCall(
   {
     timeoutSeconds: 30,
     memory: "256MiB",
@@ -16519,7 +16044,7 @@ export const updateActiveUserCountHourly = onSchedule(
 /**
  * Manual trigger for active user count update (for testing/initialization)
  */
-export const triggerUpdateActiveUserCount = onHttpRequest(
+export const triggerUpdateActiveUserCount = maintenanceRequest(
   {timeoutSeconds: 60, memory: "256MiB"},
   async (req, res) => {
     try {
@@ -16618,28 +16143,11 @@ export const generateCustomRubric = onCall(
     try {
       const db = getFirestore();
 
-      // Get API keys
-      const googleApiKey = process.env.GOOGLE_API_KEY;
-
-      // 🔐 EUMPWU: Get user's personal OpenRouter API key
-      // 🎉 JubileeMode: Use global key for demos
-      let openRouterApiKey = await getUserApiKey(request.auth.uid);
-      openRouterApiKey = await getEffectiveApiKey(openRouterApiKey);
-
-      if (!googleApiKey) {
-        throw new HttpsError("internal", "Google API key not configured");
-      }
-
-      if (!openRouterApiKey) {
-        throw new HttpsError(
-          "failed-precondition",
-          "User has no OpenRouter key - please add funds"
-        );
-      }
-
-      logger.info("🔐 generateCustomRubric using OR key", {
-        userId: request.auth.uid,
-      });
+      // 🔐 Who pays (see accounting/payer.ts)
+      const pays = await payerFor(request.auth.uid);
+      payer.enterWith(pays);
+      const googleApiKey = googleKey();
+      const openRouterApiKey = pays.key;
 
       // Fetch the rubric generation prompt template from Firestore
       let promptTemplate: string;
@@ -16814,149 +16322,6 @@ export {
   extractCostFromOpenRouterResponse,
   checkSystemBalance,
 };
-
-// Export goal scripts for coaching system
-export * from "./goalScripts";
-
-// Import coaching orchestrator
-import {generateCoaching, CoachingRequest} from "./coaching";
-
-/**
- * Initialize Coaching Config
- *
- * One-time setup function to add coaching_pointer1 to system/config.
- * Can be called from Firebase console or admin UI.
- */
-export const initCoachingConfig = onCall(
-  {
-    timeoutSeconds: 10,
-    memory: "256MiB",
-  },
-  async () => {
-    const db = getFirestore();
-    const configRef = db.collection("system").doc("config");
-
-    const DEFAULT_COACHING_POINTER =
-      "press on any questionmark icon to learn more about how ionoff works";
-
-    await configRef.set({
-      coaching_pointer1: DEFAULT_COACHING_POINTER,
-    }, {merge: true});
-
-    logger.info("✅ Coaching config initialized", {
-      coaching_pointer1: DEFAULT_COACHING_POINTER,
-    });
-
-    return {
-      success: true,
-      coaching_pointer1: DEFAULT_COACHING_POINTER,
-    };
-  }
-);
-
-/**
- * Generate Coaching Pointer
- *
- * Called from frontend in parallel with main prompt processing.
- * Generates a personalized coaching pointer based on user goals,
- * evergreen values, and conversation history.
- */
-export const generateCoachingPointer = onCall(
-  {
-    timeoutSeconds: 30,
-    memory: "512MiB",
-    secrets: ["GOOGLE_API_KEY"], // OPENROUTER from user's Firestore key
-  },
-  async (request) => {
-    const {userId, conversationId, triggerPromptId, currentPromptContent, deviceType} =
-      request.data as CoachingRequest;
-
-    // Validate required fields
-    if (!userId || !conversationId || !triggerPromptId) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Missing required fields: userId, conversationId, triggerPromptId"
-      );
-    }
-
-    logger.info("🎯 Generating coaching pointer", {
-      userId,
-      conversationId,
-      deviceType,
-    });
-
-    try {
-      const db = getFirestore();
-      const googleApiKey = process.env.GOOGLE_API_KEY;
-
-      // 🔐 EUMPWU: Get user's personal OpenRouter API key
-      // 🎉 JubileeMode: Use global key for demos
-      let openRouterApiKey = await getUserApiKey(userId);
-      openRouterApiKey = await getEffectiveApiKey(openRouterApiKey);
-
-      if (!googleApiKey) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Google API key not configured"
-        );
-      }
-
-      if (!openRouterApiKey) {
-        // User has no key - silently skip coaching (non-blocking)
-        logger.warn("🔐 User has no OR key, skipping coaching", {userId});
-        return {
-          success: false,
-          error: "User has no OpenRouter key",
-        };
-      }
-
-      logger.info("🔐 generateCoachingPointer using OR key", {userId});
-
-      const result = await generateCoaching(
-        {
-          userId,
-          conversationId,
-          triggerPromptId,
-          currentPromptContent: currentPromptContent || "",
-          deviceType: deviceType || "desktop",
-        },
-        db,
-        googleApiKey,
-        openRouterApiKey
-      );
-
-      if (!result.success) {
-        logger.warn("⚠️ Coaching generation failed", {error: result.error});
-        // Don't throw - coaching failure shouldn't block the user
-        return {
-          success: false,
-          error: result.error,
-        };
-      }
-
-      logger.info("✅ Coaching pointer generated", {
-        coachingId: result.coachingId,
-        modelUsed: result.modelUsed,
-      });
-
-      return {
-        success: true,
-        pointer: result.pointer,
-        coachingId: result.coachingId,
-        modelUsed: result.modelUsed,
-        costUSD: result.costUSD,
-      };
-    } catch (error) {
-      logger.error("❌ Error in generateCoachingPointer", {error});
-
-      // Don't throw - coaching failure shouldn't block the user
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : "Unknown error",
-      };
-    }
-  }
-);
 
 // ============================================================================
 // COOPITAL VOTING ENDPOINTS
@@ -17206,3 +16571,6 @@ export const openRouterWebhook = onHttpRequest(
     }
   }
 );
+
+// Use improves ionoff: the box for changing ionoff and the record of a visit
+export {changeIonoff} from "./changeIonoff";

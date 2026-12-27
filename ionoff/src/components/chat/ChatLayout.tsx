@@ -5,7 +5,7 @@ import { ChatWindow } from './ChatWindow';
 import { ChatInput } from './ChatInput';
 import { Button } from '../ui/button';
 import { Slider } from '../ui/slider';
-import { Menu, X, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Sun, Moon, Plus, MoreHorizontal } from 'lucide-react';
+import { X, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Sun, Moon, MoreHorizontal } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useConversation } from '../../hooks/useConversation';
 import { useModelSelection } from '../../hooks/useModelSelection';
@@ -16,10 +16,9 @@ import { ModelChip } from './ModelChip';
 import { GradeMatrixGenerator } from './GradeMatrixGenerator';
 import { ResponseDots } from './ResponseDots';
 import { PromptStatusButtons } from './PromptStatusButtons';
-import { ContributeModal } from '../ContributeModal';
+import { AccountModal } from '../AccountModal';
 import { CoopitalVotingModal } from '../CoopitalVotingModal';
-import { subscribeToSystemBalance, formatCurrency, BalanceData } from '../../services/accountingService';
-import { BalanceSparkline } from '../BalanceSparkline';
+import { chooseAccount, lendOwnAccount, onAccountChange, own } from '../../wikiware/ionoffAccount';
 import { doc, updateDoc, setDoc, onSnapshot, getDoc, collection, getDocs, query, where, orderBy, limit, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../firebase/config';
 import { ConversationService } from '../../services/conversationService';
@@ -33,23 +32,22 @@ import { CustomReviewButton, CustomReviewOverlay } from '../customReview';
 import { useQuestionMarks } from '../../hooks/useQuestionMarks';
 import { useInteractedControls } from '../../hooks/useInteractedControls';
 import { HelpTooltip, HoverHelpTooltip } from '../ui/HelpTooltip';
-import { CoachingLine } from './CoachingLine';
-import { useCoaching } from '../../hooks/useCoaching';
 import { useDefaultSettings } from '../../hooks/useDefaultSettings';
 import { useIonoffCost } from '../../hooks/useIonoffCost';
 // Legacy password system removed - EUMPWU now enforces payment
-import { checkUserBalance, invalidateBalanceCache, UserBalanceResult } from '../../services/userBalanceService';
+import { formatUsd } from '../../utils/formatUsd';
+import { checkUserBalance, COPILOT_MAX_AIS, FREE_MAX_AIS, inEurope, invalidateBalanceCache, Pays } from '../../services/userBalanceService';
 import { 
   isAuthenticatedWithEmail, 
-  signInWithToken,
   getPendingPrompt,
   storePendingPrompt,
   clearPendingPrompt,
-  getAnonymousUidForLinking,
-  clearAnonymousUidForLinking,
 } from '../../services/authService';
 
 const ENABLE_AUTO_DATASET_SUBMISSION = true; // Enabled for Playwright batch testing
+
+/** What the account button says. */
+const ACCOUNT_LABELS: Record<Pays, string> = { own: 'your OpenRouter', copilot: 'your Copilot', plans: 'your plans', balance: 'your balance', free: 'free AI' };
 
 export const ChatLayout: React.FC = () => {
   // URL-based routing hooks
@@ -91,22 +89,6 @@ export const ChatLayout: React.FC = () => {
   // Question mark help system - fetches help text configs and tracks user interactions
   const { getHelpText, hasHelp } = useQuestionMarks();
   const { markInteracted, shouldShowHelp } = useInteractedControls();
-  
-  // Coaching system - generates personalized coaching pointers
-  const {
-    pointer: coachingPointer,
-    fullPrompt: coachingFullPrompt,
-    isLoading: isCoachingLoading,
-    isEnabled: isCoachingEnabled,
-    toggleCoaching,
-    generateCoaching,
-    clearPointer: clearCoachingPointer,
-    goToPrevious: goToPreviousCoaching,
-    goToNext: goToNextCoaching,
-    hasPrevious: coachingHasPrevious,
-    hasNext: coachingHasNext,
-    apiMetadata: coachingApiMetadata,
-  } = useCoaching();
   
   // Custom review rubrics
   const {
@@ -172,13 +154,18 @@ export const ChatLayout: React.FC = () => {
   const [editingPromptId, setEditingPromptId] = useState<string | null>(null);
   const [editingPromptContent, setEditingPromptContent] = useState<string>('');
 
+  // The person's own number of AIs and setting, saved or just chosen, go before the defaults and before those a shared chat was asked with
+  const settingsAreOwnRef = useRef(false);
+
   // 🎯 Apply configurable defaults from Firestore when they load
   // Only apply if: (1) not in an existing conversation, (2) user hasn't made changes yet
   useEffect(() => {
     if (!defaultsLoading && !defaultsApplied && !urlConversationId) {
       console.log('🔧 Applying configurable defaults:', { defaultPrioritize, defaultAIs });
-      setTargetCount(defaultAIs);
-      setPrioritize(defaultPrioritize);
+      if (!settingsAreOwnRef.current) {
+        setTargetCount(defaultAIs);
+        setPrioritize(defaultPrioritize);
+      }
       setDefaultsApplied(true);
     }
   }, [defaultsLoading, defaultsApplied, defaultPrioritize, defaultAIs, urlConversationId]);
@@ -281,7 +268,6 @@ export const ChatLayout: React.FC = () => {
     onPromptComplete: ionoffCostOnPromptComplete,
     calculateIonoffCost,
     persistIonoffCost,
-    onCoachingCostReceived,
   } = useIonoffCost(currentConversationId);
 
   // 💰 IONOFF COST: Detect ionoff responses and calculate their cost
@@ -710,6 +696,7 @@ export const ChatLayout: React.FC = () => {
       variant="outline"
       size="sm"
       onClick={toggleTheme}
+      data-story="whole"
       className="h-9 w-9 p-0 bg-background border border-border shadow-sm rounded-full hover:bg-muted transition-colors"
       title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
     >
@@ -723,7 +710,7 @@ export const ChatLayout: React.FC = () => {
 
   // Automatically expand top section when first message is sent (but not if user manually collapsed it)
   // Header section defaults to collapsed and only expands when user manually toggles
-  // Status section (coaching, prompts, dots) is always visible when not in new conversation state
+  // Status section (prompts, dots) is always visible when not in new conversation state
 
   // Measure header height for mobile floating controls positioning
   useEffect(() => {
@@ -734,7 +721,7 @@ export const ChatLayout: React.FC = () => {
     }
   }, [isTopSectionCollapsed, isPeerReviewSettingsExpanded, selectedModels.length]);
 
-  // Calculate how many mobile triplet controls can fit without overlapping centered dots
+  // Calculate how many mobile triplet controls fit in the row they share with the dots and prompts
   useEffect(() => {
     const calculateVisibleControls = () => {
       if (typeof window === 'undefined' || window.innerWidth >= 1024) return; // Only for mobile
@@ -747,24 +734,18 @@ export const ChatLayout: React.FC = () => {
       const ionoffDotSize = 16; // 1.0rem
       const dotGap = 12; // gap-3
       const dotsWidth = (dotCount - 1) * regularDotSize + ionoffDotSize + (dotCount - 1) * dotGap;
-      
-      // Control sizing
-      const leftPadding = 16; // px-4
-      const buffer = 12; // safety margin
-      const controlSize = 36; // h-9 w-9
-      const controlGap = 8; // gap-2
-      const expanderWidth = controlSize + controlGap; // "..." button width + gap
-      
-      // Calculate available space (left edge of centered dots minus padding and buffer)
-      const dotsLeftEdge = screenWidth / 2 - dotsWidth / 2;
-      const availableWidth = dotsLeftEdge - leftPadding - buffer;
-      
-      // Determine how many controls fit (need room for expander if not showing all 3)
-      if (availableWidth >= 3 * controlSize + 2 * controlGap) {
+
+      // Everything else in the shared row: its gaps, one prompt and the longest account label
+      const rowGaps = 36; // px-3 twice, gap-3 once
+      const promptsWidth = 160;
+      const availableWidth = screenWidth - rowGaps - dotsWidth - promptsWidth;
+
+      // Control sizing: h-9 w-9 with gap-2. The "..." button takes one place unless all 3 fit.
+      const widthOf = (buttons: number) => buttons * 36 + (buttons - 1) * 8;
+
+      if (availableWidth >= widthOf(3)) {
         setVisibleMobileControlsCount(3); // All fit, no expander needed
-      } else if (availableWidth >= 2 * controlSize + controlGap + expanderWidth) {
-        setVisibleMobileControlsCount(2);
-      } else if (availableWidth >= controlSize + expanderWidth) {
+      } else if (availableWidth >= widthOf(2)) {
         setVisibleMobileControlsCount(1);
       } else {
         setVisibleMobileControlsCount(0); // Just show expander
@@ -813,120 +794,21 @@ export const ChatLayout: React.FC = () => {
     }
   }, []);
 
-  // Contribute modal state
-  const [isContributeModalOpen, setIsContributeModalOpen] = useState(false);
-  const [contributionNotification, setContributionNotification] = useState<{
-    type: 'success' | 'cancelled';
-    message: string;
-  } | null>(null);
+  // Which AI answers: an account of the visitor's own, what is left of an ionoff balance, or free AI. Null until known.
+  const [pays, setPays] = useState<Pays | null>(null);
+  // The AIs that answer on free AI right now. As text, so that the same list again changes nothing
+  const [freeSeats, setFreeSeats] = useState('');
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  const openAccountModal = useCallback((message: string | null = null) => {
+    setAccountMessage(message);
+    setIsAccountModalOpen(true);
+  }, []);
+  const [signInNotice, setSignInNotice] = useState<string | null>(null);
 
-  // State to track if we're processing Stripe sign-in
-  const [isProcessingStripeSignIn, setIsProcessingStripeSignIn] = useState(false);
-
-  // Handle contribution return from Stripe checkout
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    const contributionStatus = urlParams.get('contribution');
-    const stripeSessionId = urlParams.get('stripe_session_id');
-    
-    if (contributionStatus === 'success') {
-      // Clear URL parameters first
-      window.history.replaceState({}, '', window.location.pathname);
-      
-      // If we have a session ID, auto sign-in
-      if (stripeSessionId && !isProcessingStripeSignIn) {
-        setIsProcessingStripeSignIn(true);
-        
-        // Import and call the sign-in function
-        const completeStripeAuth = async () => {
-          try {
-            console.log('🔐 [Stripe] Completing sign-in with session:', stripeSessionId);
-            
-            // Get the anonymous UID before signing in (for account linking)
-            const anonymousUid = getAnonymousUidForLinking();
-            
-            // Call backend to get custom token
-            const { getFunctions, httpsCallable } = await import('firebase/functions');
-            const functions = getFunctions();
-            const completeSignIn = httpsCallable(functions, 'completeStripeSignIn');
-            
-            const result = await completeSignIn({ sessionId: stripeSessionId });
-            const data = result.data as { success: boolean; customToken?: string; email?: string; uid?: string };
-            
-            if (data.success && data.customToken) {
-              // Sign in with custom token
-              await signInWithToken(data.customToken);
-              
-              // Link anonymous account if needed
-              if (anonymousUid && anonymousUid !== data.uid) {
-                console.log('🔗 [Stripe] Linking anonymous account:', anonymousUid);
-                try {
-                  const linkAccount = httpsCallable(functions, 'linkAnonymousAccount');
-                  await linkAccount({ anonymousUid });
-                } catch (linkErr) {
-                  console.error('🔗 [Stripe] Account linking error (non-fatal):', linkErr);
-                }
-                clearAnonymousUidForLinking();
-              }
-              
-              // Invalidate balance cache since we just paid
-              invalidateBalanceCache();
-              
-              setContributionNotification({
-                type: 'success',
-                message: `Welcome! Signed in as ${data.email}`,
-              });
-              
-              // Check for pending prompt - store for deferred send when component is ready
-              const pending = getPendingPrompt();
-              if (pending) {
-                console.log('📝 [Stripe] Found pending prompt, storing for deferred send');
-                setDeferredPendingPrompt({
-                  prompt: pending.prompt,
-                  plusHuman: pending.plusHuman,
-                  source: 'stripe'
-                });
-              }
-            } else {
-              setContributionNotification({
-                type: 'success',
-                message: 'Thank you! Your contribution has been received.',
-              });
-            }
-          } catch (err) {
-            console.error('🔐 [Stripe] Sign-in error:', err);
-            setContributionNotification({
-              type: 'success',
-              message: 'Thank you! Your contribution has been received. Please sign in to continue.',
-            });
-          } finally {
-            setIsProcessingStripeSignIn(false);
-          }
-        };
-        
-        completeStripeAuth();
-      } else {
-        setContributionNotification({
-          type: 'success',
-          message: 'Thank you! Your contribution has been received.',
-        });
-      }
-      
-      // Auto-dismiss after 5 seconds
-      setTimeout(() => setContributionNotification(null), 5000);
-    } else if (contributionStatus === 'cancelled') {
-      setContributionNotification({
-        type: 'cancelled',
-        message: 'Contribution cancelled. You can try again anytime.',
-      });
-      // Clear the URL parameter
-      window.history.replaceState({}, '', window.location.pathname);
-      // Auto-dismiss after 3 seconds
-      setTimeout(() => setContributionNotification(null), 3000);
-      // Clear pending prompt since they cancelled
-      clearPendingPrompt();
-    }
-    
+
     // Handle magic link sign-in return
     const magiclinkStatus = urlParams.get('magiclink');
     if (magiclinkStatus === 'success') {
@@ -945,50 +827,46 @@ export const ChatLayout: React.FC = () => {
           plusHuman: pending.plusHuman,
           source: 'magiclink'
         });
-        setContributionNotification({
-          type: 'success',
-          message: 'Signed in! Sending your prompt...',
-        });
-        setTimeout(() => setContributionNotification(null), 5000);
+        setSignInNotice('Signed in! Sending your prompt...');
+        setTimeout(() => setSignInNotice(null), 5000);
       } else {
         // No pending prompt - just show welcome message
-        setContributionNotification({
-          type: 'success',
-          message: 'Welcome back! You are now signed in.',
-        });
-        setTimeout(() => setContributionNotification(null), 3000);
+        setSignInNotice('Welcome back! You are now signed in.');
+        setTimeout(() => setSignInNotice(null), 3000);
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Pending message data for auth/payment flow
-  const [pendingMessageData, setPendingMessageData] = useState<{
-    content: string;
-    plusHumanContent?: string;
-    options?: SendMessageOptions;
-  } | null>(null);
-
-  // Deferred pending prompt - stored when returning from auth flow (Stripe or magic link)
+  // Deferred pending prompt - stored when returning from auth flow (an AI account of their own, or the magic link)
   // Will be sent when component is ready (user authenticated + models loaded)
   // This prevents race conditions where handleSendMessage is called before component is initialized
   const [deferredPendingPrompt, setDeferredPendingPrompt] = useState<{
     prompt: string;
     plusHuman?: string;
-    source: 'stripe' | 'magiclink';
+    source: 'account' | 'magiclink';
   } | null>(null);
 
-  // LoginModal removed - ContributeModal now handles both add funds and sign-in
-
-  // EUMPWU balance check state
-  const [isInsufficientFundsModalOpen, setIsInsufficientFundsModalOpen] = useState(false);
-  const [userBalanceInfo, setUserBalanceInfo] = useState<UserBalanceResult | null>(null);
   const [isCheckingBalance, setIsCheckingBalance] = useState(false);
 
-  // Honor system modal state and balance data (legacy)
-  const [isHonorSystemExpanded, setIsHonorSystemExpanded] = useState(false);
-  const [balanceData, setBalanceData] = useState<BalanceData | null>(null);
-  const [balanceError, setBalanceError] = useState<string | null>(null);
+  // A prompt that could not be sent goes back into the prompt box
+  const [returnedPrompt, setReturnedPrompt] = useState<string | undefined>(undefined);
+
+  // Free AI, a Copilot plan or the visitor's subscriptions gave no answer to a prompt sent from this page: the prompt goes back into its box, and the window that can
+  // change which AI answers opens
+  const sentHereRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const failed = messages.find((m) => sentHereRef.current.has(m.id) && /^(FREE|COPILOT|PLANS)_/.test(m.failureReason || ''));
+    if (!failed) return;
+    sentHereRef.current.delete(failed.id);
+    storePendingPrompt(failed.content, failed.plusHumanContent);
+    setReturnedPrompt(failed.content);
+    if (failed.failureReason?.startsWith('FREE_')) chooseAccount({ chat: true });
+    else openAccountModal(failed.failureMessage || null);
+  }, [messages, openAccountModal]);
+
+  // Details of what is left of an ionoff balance
+  const [isBalanceDetailsOpen, setIsBalanceDetailsOpen] = useState(false);
 
   // Coopital voting modal state: null = closed, 'tryBeforePay' or 'marginRate' = which ballot
   const [coopitalVotingBallot, setCoopitalVotingBallot] = useState<'tryBeforePay' | 'marginRate' | null>(null);
@@ -1018,10 +896,14 @@ export const ChatLayout: React.FC = () => {
   } | null>(null);
 
   const loadPersonalBalance = useCallback(async () => {
-    if (!user?.uid || !isAuthenticatedWithEmail()) return;
+    if (!user?.uid || (own.expected && !own.on)) return;
     try {
       const result = (await checkUserBalance()) as any;
       if (result.success) {
+        setPays(result.pays);
+        setFreeSeats((result.seats || []).join());
+      }
+      if (result.success && !['own', 'copilot', 'plans'].includes(result.pays)) {
         setPersonalBalance({
           balance: result.balance,
           limit: result.limit,
@@ -1058,34 +940,63 @@ export const ChatLayout: React.FC = () => {
     }
   }, [user?.uid]);
 
-  // Subscribe to balance data for honor system button (legacy)
-  useEffect(() => {
-    const unsubscribe = subscribeToSystemBalance(
-      user?.uid,
-      (data) => {
-        setBalanceData(data);
-        setBalanceError(null);
-      },
-      (err) => {
-        console.error('Balance subscription error:', err);
-        setBalanceError('Unable to load balance data');
-      }
-    );
-    return unsubscribe;
-  }, [user?.uid]);
-
   // EUMPWU: Fetch user's personal OpenRouter balance with fee details
   useEffect(() => {
-    if (!user?.uid || !isAuthenticatedWithEmail()) return;
+    if (!user?.uid) return;
     void loadPersonalBalance();
+    // Only a balance changes by itself; free AI and an own account are looked at again when a prompt is sent
+    if (!isAuthenticatedWithEmail()) return;
     const interval = setInterval(() => void loadPersonalBalance(), 60000);
     return () => clearInterval(interval);
   }, [user?.uid, loadPersonalBalance]);
 
-  // Handle contribute button click - opens modal
-  const handleContributeClick = useCallback(() => {
-    setIsContributeModalOpen(true);
-  }, []);
+  // The visitor signed in to an AI account of their own, or out of it. A prompt that waited for the sign-in is sent now,
+  // or goes back into the prompt box if the sign-in was not finished.
+  const waitsForPlansRef = useRef(false);
+  useEffect(() => {
+    const look = () => {
+      invalidateBalanceCache();
+      void loadPersonalBalance();
+      if (waitsForPlansRef.current && (own.ready || !own.plans)) {
+        waitsForPlansRef.current = false;
+        setIsAccountModalOpen(false);
+        const waiting = own.ready && getPendingPrompt();
+        if (waiting) setDeferredPendingPrompt({ prompt: waiting.prompt, plusHuman: waiting.plusHuman, source: 'account' });
+        return;
+      }
+      if (own.busy || !own.luggage?.chat || (own.expected && !own.on)) return;
+      const pending = getPendingPrompt();
+      if (!pending) return;
+      if (own.on) setDeferredPendingPrompt({ prompt: pending.prompt, plusHuman: pending.plusHuman, source: 'account' });
+      else setReturnedPrompt(pending.prompt);
+    };
+    look();
+    return onAccountChange(look);
+  }, [loadPersonalBalance]);
+
+  // Free AI answers with free models only, so the settings say so. With an account of one's own the usual settings are back.
+  const wasFreeRef = useRef(false);
+  useEffect(() => {
+    if (pays === 'free') {
+      wasFreeRef.current = true;
+      if (prioritize !== 'free') setPrioritize('free');
+      if (targetCount > FREE_MAX_AIS) setTargetCount(FREE_MAX_AIS);
+    } else if (pays && wasFreeRef.current) {
+      wasFreeRef.current = false;
+      setPrioritize(defaultPrioritize);
+      setTargetCount(defaultAIs);
+    }
+  }, [pays, prioritize, targetCount, defaultPrioritize, defaultAIs]);
+
+  // On free AI, on a GitHub Copilot plan and on subscriptions asked through onebrowser up to three AIs answer and grade each other once. The longer reviews, which an account may have
+  // been left on, need more calls than any of them takes.
+  useEffect(() => {
+    if (pays !== 'copilot' && pays !== 'plans' && pays !== 'free') return;
+    if (pays !== 'free' && targetCount > COPILOT_MAX_AIS) setTargetCount(COPILOT_MAX_AIS);
+    if (txtEnabled) setTxtEnabled(false);
+    if (selfEvalEnabled) setSelfEvalEnabled(false);
+    if (plusHumanEnabled) setPlusHumanEnabled(false);
+  }, [pays, targetCount, txtEnabled, selfEvalEnabled, plusHumanEnabled]);
 
   // 🎯 PHASE 1: Stop a specific prompt (not conversation-wide)
   const handlePromptStop = async (promptMessageId: string) => {
@@ -1192,6 +1103,7 @@ export const ChatLayout: React.FC = () => {
   // Combined listener for user profile fields (customModels, dismissedIcebreakers, peer review settings)
   useEffect(() => {
     userSettingsLoadedRef.current = false;
+    settingsAreOwnRef.current = false;
     if (!user) {
       setCustomModels([]);
       setHasCustomized(false);
@@ -1231,6 +1143,7 @@ export const ChatLayout: React.FC = () => {
         // These persist at userId level, not conversation level
         if (data?.peerReviewSettings) {
           const prs = data.peerReviewSettings;
+          settingsAreOwnRef.current = true;
           if (prs.prioritize) {
             setPrioritize(prs.prioritize);
           }
@@ -1468,8 +1381,9 @@ export const ChatLayout: React.FC = () => {
         const listData = allData?.[fieldName];
         const models = listData?.models || [];
         
-        // Simple: Take first targetCount models from prioritized list
-        const fetchedModels = models
+        // Simple: Take first targetCount models from prioritized list. On free AI the server says who answers
+        const onSeats = prioritize === 'free' && pays === 'free' && !!freeSeats;
+        const fetchedModels = onSeats ? freeSeats.split(',').slice(0, targetCount) : models
           .slice(0, Math.min(targetCount, models.length))
           .map((model: any) => model.openrouterId)
           .filter(Boolean);
@@ -1483,7 +1397,7 @@ export const ChatLayout: React.FC = () => {
 
         setSelectedModels(fetchedModels);
         // Handle both ISO string and Firestore Timestamp formats
-        const rawLastUpdated = listData?.lastUpdated;
+        const rawLastUpdated = onSeats ? null : listData?.lastUpdated;
         const lastUpdatedStr = rawLastUpdated?.toDate
           ? rawLastUpdated.toDate().toISOString()
           : (typeof rawLastUpdated === 'string' ? rawLastUpdated : null);
@@ -1503,28 +1417,28 @@ export const ChatLayout: React.FC = () => {
     } catch (error) {
       console.error('Error fetching models:', error);
     }
-  }, [prioritize, targetCount, currentConversationId, customModels]);
+  }, [prioritize, targetCount, currentConversationId, customModels, pays, freeSeats]);
 
   // Effect to run fetchModels when dependencies change
   useEffect(() => {
     fetchModels();
   }, [fetchModels]);
 
-  // Coopital: Gate check for anonymous/unpaid users changing settings
-  // Returns true if the user should be blocked (gate shown)
-  const requiresPaymentGate = useCallback((): boolean => {
-    if (!isAuthenticatedWithEmail() || !personalBalance?.hasKey) {
-      setIsContributeModalOpen(true);
-      return true;
-    }
-    return false;
-  }, [personalBalance?.hasKey]);
+  // Settings can ask for paid models, so they need an account of one's own or a balance.
+  // Returns true if the user should be blocked (window shown)
+  const requiresOwnAccount = useCallback((copilotWill = true): boolean => {
+    if (pays === 'own' || pays === 'balance' || (pays === 'copilot' && copilotWill)) return false;
+    openAccountModal(pays === 'copilot' || pays === 'plans' ? 'That setting needs an OpenRouter account.' : null);
+    return true;
+  }, [pays, openAccountModal]);
 
   // Update conversation's targetCount when slider changes
   const handleTargetCountChange = async (value: number[]) => {
-    if (requiresPaymentGate()) return;
+    // Fewer AIs are the visitor's choice on free AI and on their plans too
+    if (!((pays === 'free' || pays === 'plans') && value[0] <= FREE_MAX_AIS) && requiresOwnAccount()) return;
     console.log('🎚️ T Slider changed:', value);
     const newTargetCount = value[0];
+    settingsAreOwnRef.current = true;
     setTargetCount(newTargetCount);
     setIsAisSliderDragging(true); // Mark as dragging during value change
     
@@ -1574,7 +1488,7 @@ export const ChatLayout: React.FC = () => {
 
   // Update peer review settings when slider changes
   const handlePeerReviewLevelChange = (value: number[]) => {
-    if (requiresPaymentGate()) return;
+    if (requiresOwnAccount(false)) return;
     // With level 0 available the slider runs 0-4 and its value is the level;
     // otherwise it runs 0-3 and levels are 1-indexed.
     const newLevel = value[0] + (instantJudgingEnabled ? 0 : 1);
@@ -1667,46 +1581,44 @@ export const ChatLayout: React.FC = () => {
       return;
     }
 
-    // 🔐 AUTH CHECK: Check balance (EUMPWU - Each User Must Pay What They Use)
-    // Balance check works for both authenticated and anonymous users
-    // JubileeMode (demo mode) returns canSend: true for everyone
-    const hasEmailAuth = isAuthenticatedWithEmail();
+    // 🔐 Who pays: an account of the visitor's own, a balance, or free AI
+    const showAccounts = (message: string | null) => {
+      if (content) storePendingPrompt(content, plusHumanContent);
+      setReturnedPrompt(content);
+      openAccountModal(message);
+    };
+    setReturnedPrompt(undefined);
+    // A new visitor can send before the page knows that free AI answers, while the settings still name paid models
+    let freeInstead: string[] | null = null;
 
-    console.log('🔐 [handleSendMessage] Auth check:', { hasEmailAuth });
+    if (own.plans && !own.ready) {
+      waitsForPlansRef.current = true;
+      showAccounts(null); // the window says itself what to finish
+      return;
+    }
 
     if (!isCheckingBalance) {
       setIsCheckingBalance(true);
       try {
+        await lendOwnAccount();
         const balanceResult = await checkUserBalance();
-        setUserBalanceInfo(balanceResult);
-        
+        if (balanceResult.pays) setPays(balanceResult.pays);
         if (!balanceResult.canSend) {
-          console.log('💰 [handleSendMessage] Cannot send - showing modal', balanceResult);
-          setPendingMessageData({ content, plusHumanContent, options });
-          // Store pending prompt before showing modal
-          if (content) {
-            storePendingPrompt(content, plusHumanContent);
-          }
-          setIsContributeModalOpen(true);
-          setIsCheckingBalance(false);
+          showAccounts(balanceResult.message || 'No AI could be found for this prompt.');
           return;
         }
-        console.log('💰 [handleSendMessage] Balance OK:', balanceResult.balance);
 
-        // 🛡️ Enforce maxAis cap for anonymous try-before-pay users
+        clearPendingPrompt();
+        if (balanceResult.pays === 'free' && prioritize !== 'free' && balanceResult.seats?.length) freeInstead = balanceResult.seats.slice(0, targetCount);
+
+        // 🛡️ Enforce maxAis cap on free AI
         if (balanceResult.maxAis && targetCount > balanceResult.maxAis) {
-          console.log(`🛡️ Capping AIs from ${targetCount} to ${balanceResult.maxAis} (anonymous user)`);
+          console.log(`🛡️ Capping AIs from ${targetCount} to ${balanceResult.maxAis} (free AI)`);
           setTargetCount(balanceResult.maxAis);
         }
       } catch (error) {
-        console.error('💰 [handleSendMessage] Balance check error:', error);
-        // On error, show contribute modal as a safe default
-        setPendingMessageData({ content, plusHumanContent, options });
-        if (content) {
-          storePendingPrompt(content, plusHumanContent);
-        }
-        setIsContributeModalOpen(true);
-        setIsCheckingBalance(false);
+        console.error('💰 [handleSendMessage] Could not find who pays:', error);
+        showAccounts(error instanceof Error ? error.message : 'The sign-in could not be checked. Try again.');
         return;
       } finally {
         setIsCheckingBalance(false);
@@ -1747,7 +1659,7 @@ export const ChatLayout: React.FC = () => {
 
     try {
       // Filter out inactive models - only send active (non-disabled) models to backend
-      const activeModels = selectedModels.filter(modelId => !inactiveModels.has(modelId));
+      const activeModels = freeInstead || selectedModels.filter(modelId => !inactiveModels.has(modelId));
       
       console.log('🔍 [handleSendMessage] Active models check', {
         selectedModels: selectedModels.length,
@@ -1778,7 +1690,7 @@ export const ChatLayout: React.FC = () => {
       const effectivePlusHumanEnabled = sendAsInstantJudging ? false : (options?.plusHumanEnabled ?? plusHumanEnabled);
       const effectiveTxtEnabled = sendAsInstantJudging ? false : txtEnabled;
       const effectiveHumanLeaderboardEnabled = options?.humanLeaderboardEnabled ?? humanLeaderboardEnabled;
-      const effectivePrioritize = options?.prioritizeOverride ?? prioritize;
+      const effectivePrioritize = freeInstead ? 'free' : options?.prioritizeOverride ?? prioritize;
       const effectiveTargetCount = options?.targetCountOverride ?? activeTargetCount;
       const effectiveReasoningEffort = options?.reasoningEffortOverride ?? reasoningEffort;
 
@@ -1838,6 +1750,7 @@ export const ChatLayout: React.FC = () => {
         plusHumanEnabled: effectivePlusHumanEnabled,
         selectedModels: modelDetails,
         ...(activeRubricId && { activeRubricId }), // Custom review rubric if enabled
+        ...(inEurope() && { region: 'eea' }),
         ...(sendAsInstantJudging && { instantJudging: true }), // Level 0: decision-model panel grades
       };
       console.log('📋 [sendConfig] full sendConfig:', sendConfig);
@@ -1907,6 +1820,7 @@ export const ChatLayout: React.FC = () => {
       // Create debug info message immediately after user message
       if (result) {
         const { messageId: userMessageId, conversationId } = result;
+        sentHereRef.current.add(userMessageId);
         
         // 💰 IONOFF COST: Track this prompt for cost calculation
         // prePromptOrUsage will be set by the backend and read from Firestore later
@@ -1922,18 +1836,6 @@ export const ChatLayout: React.FC = () => {
           window.history.replaceState({}, '', `/c/${conversationId}`);
           console.log('🔗 Updated URL to conversation:', conversationId);
         }
-        
-        // 🎯 COACHING: Generate coaching pointer in parallel with main prompt processing
-        // Detect device type for coaching context
-        const deviceType = window.innerWidth < 768 ? 'mobile' : 'desktop';
-        generateCoaching(conversationId, userMessageId, content, deviceType)
-          .then(coachingResult => {
-            // 💰 Track coaching cost for ionoff cost calculation (to subtract from delta)
-            if (coachingResult?.costUSD) {
-              onCoachingCostReceived(userMessageId, coachingResult.costUSD);
-            }
-          })
-          .catch(err => console.warn('Coaching generation failed (non-blocking):', err));
         
         const timestamp = new Date().toISOString();
         const modelList = modelDetails.map((m, i) => `${i + 1}. ${m.name} (${m.creator})`).join('\n');
@@ -1996,11 +1898,11 @@ ${modelList}`;
         handleClearEdit();
       }
     }
-  }, [user, addMessage, targetCount, reasoningEffort, prioritize, selectedModels, inactiveModels, webEnabled, selfEvalEnabled, txtEnabled, instantJudgingActive, enterSendsEnabled, allModels, promptSource, baselineFromUrl, plusHumanEnabled, humanLeaderboardEnabled, handleClearEdit, navigate, selfgradeEnabled, activeRubricId, activeRubric, generateCoaching, onCoachingCostReceived, loadPersonalBalance]);
+  }, [user, addMessage, targetCount, reasoningEffort, prioritize, selectedModels, inactiveModels, webEnabled, selfEvalEnabled, txtEnabled, instantJudgingActive, enterSendsEnabled, allModels, promptSource, baselineFromUrl, plusHumanEnabled, humanLeaderboardEnabled, handleClearEdit, navigate, selfgradeEnabled, activeRubricId, activeRubric, loadPersonalBalance]);
 
   // 🔐 Deferred Prompt: Send pending prompt when component is ready
   // This useEffect watches for when user is authenticated AND models are loaded
-  // Works for both Stripe payment flow and magic link sign-in flow
+  // Works for signing in to an AI account and for the magic link
   useEffect(() => {
     if (deferredPendingPrompt && user && selectedModels.length > 0) {
       console.log(`🔐 [${deferredPendingPrompt.source}] Component ready, sending pending prompt now`, {
@@ -2137,12 +2039,12 @@ ${modelList}`;
       try {
         const params = await ConversationService.getConversationParameters(urlConversationId);
         if (params) {
-          if (params.prioritize) {
+          if (params.prioritize && !settingsAreOwnRef.current) {
             const safePrioritize = params.prioritize === 'cost' ? 'balance' : params.prioritize;
             setPrioritize(safePrioritize as 'free' | 'speed' | 'balance' | 'value' | 'intelligence' | 'custom');
             console.log('🔗 URL load: Set priority to', safePrioritize);
           }
-          if (params.targetCount !== undefined) {
+          if (params.targetCount !== undefined && !settingsAreOwnRef.current) {
             setTargetCount(params.targetCount);
           }
           if (params.reasoningEffort) {
@@ -2693,7 +2595,7 @@ ${modelList}`;
   };
 
   const handlePrioritizeChange = async (value: number[]) => {
-    if (requiresPaymentGate()) return;
+    if (requiresOwnAccount()) return;
     // Dynamically build options array based on whether custom has been activated
     const prioritizeOptions: Array<'free' | 'speed' | 'balance' | 'value' | 'intelligence' | 'custom'> = 
       hasCustomized 
@@ -3102,12 +3004,12 @@ ${modelList}`;
     // Get the last prompt
     const lastPrompt = userMessages[userMessages.length - 1];
 
-    // Can send if last prompt received at least one response
-    return !!lastPrompt.firstResponseReceivedAt;
+    // Can send if last prompt received at least one response, or never will
+    return !!lastPrompt.firstResponseReceivedAt || lastPrompt.status === 'failed';
   }, [messages]);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex app-height overflow-hidden bg-background">
       {/* Sidebar */}
       <ChatSidebar 
         isOpen={isSidebarOpen} 
@@ -3158,12 +3060,12 @@ ${modelList}`;
       {/* Main content area */}
       <div className="flex-1 flex flex-col overflow-hidden relative">
         {/* Desktop-only: Fixed top-left controls - always visible on desktop */}
-        {/* When header is collapsed AND status section is visible, move down to avoid overlap with coaching/prompts/dots */}
+        {/* When header is collapsed AND status section is visible, move down to avoid overlap with prompts/dots */}
         {(() => {
           const statusSectionVisible = messages.some(m => m.role === 'user');
           const shouldMoveDown = isTopSectionCollapsed && statusSectionVisible;
           // When moved down: position in the gap between dots row and first message
-          // Accounts for: coaching line (~44px) + prompts row (~40px) + dots row (~48px) - positioned just below dots
+          // Accounts for: prompts row (~40px) + dots row (~48px) - positioned just below dots
           const topPosition = shouldMoveDown ? 'top-[100px]' : 'top-4';
           
           return (
@@ -3232,7 +3134,7 @@ ${modelList}`;
           <div className="flex flex-col items-center gap-4">
             {/* Sliders Row - only visible when peer review settings is expanded */}
             {isPeerReviewSettingsExpanded && (
-              <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 w-full px-4">
+              <div data-story="settings" className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 w-full px-4">
                 {/* Prioritize Slider */}
                 <div className="flex flex-col items-center gap-2">
                   <HoverHelpTooltip
@@ -3370,7 +3272,7 @@ ${modelList}`;
                 >
                 <button
                   onClick={() => {
-                    if (requiresPaymentGate()) return;
+                    if (requiresOwnAccount()) return;
                     const wasOpen = isModelSearchOpen;
                     setIsModelSearchOpen(!isModelSearchOpen);
                     // Fetch models when opening search (but only once per session)
@@ -3381,7 +3283,7 @@ ${modelList}`;
                   disabled={selectedModels.length >= 10}
                   className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded text-xs font-medium
                     transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600
-                    ${isModelSearchOpen ? 'text-white border border-white/70 dark:border-white/70' : 'text-gray-400 border border-transparent'}
+                    ${isModelSearchOpen ? 'text-white border border-white/70 dark:border-white/70' : 'text-gray-300 border border-transparent'}
                     ${selectedModels.length >= 10 ? 'opacity-50 cursor-not-allowed' : ''}`}
                   title={selectedModels.length >= 10 ? 'Cannot add: Maximum of 10 models allowed' : (isModelSearchOpen ? 'Hide model search' : 'Search for custom AI models')}
                 >
@@ -3407,7 +3309,7 @@ ${modelList}`;
                   activeRubric={activeRubric}
                   onToggle={setActiveRubricId}
                   onOpenWizard={() => {
-                    if (requiresPaymentGate()) return;
+                    if (requiresOwnAccount(false)) return;
                     setIsCustomReviewWizardOpen(true);
                   }}
                   showHelp={shouldShowHelp('custom review', hasHelp('custom review'))}
@@ -3419,8 +3321,9 @@ ${modelList}`;
             )}
 
             {/* Selected Models Display - Full Width Below Sliders */}
-            <div className="flex flex-wrap items-center justify-center gap-2 w-full px-4 relative">
-              {selectedModels.map((modelId, modelIndex) => {
+            <div data-story="models" className="flex flex-wrap items-center justify-center gap-2 w-full px-4 relative">
+              {/* Not before it is known who pays: a new visitor would see paid AIs turn into free ones */}
+              {pays && selectedModels.map((modelId, modelIndex) => {
                 const isActive = !inactiveModels.has(modelId);
                 const isCandidate = candidateModels.includes(modelId);
                 const assignedColor = modelColorAssignments.get(modelId);
@@ -3595,7 +3498,7 @@ ${modelList}`;
                 onClick={() => setIsPeerReviewSettingsExpanded(!isPeerReviewSettingsExpanded)}
                 className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded text-xs font-medium
                   transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600
-                  ${isPeerReviewSettingsExpanded ? 'text-white' : 'text-gray-400'}`}
+                  ${isPeerReviewSettingsExpanded ? 'text-white' : 'text-gray-300'}`}
                 title={isPeerReviewSettingsExpanded ? 'Hide peer review settings' : 'Show peer review settings'}
               >
                 {/* Custom two-line vertical sliders icon */}
@@ -3605,7 +3508,7 @@ ${modelList}`;
                   <line x1="16" y1="4" x2="16" y2="20" />
                   <circle cx="16" cy="15" r="2" fill="currentColor" />
                 </svg>
-                <span className="flex flex-col leading-none text-[10px]">
+                <span className="flex flex-col leading-none text-[11px]">
                   <span>peer review</span>
                   <span>settings</span>
                 </span>
@@ -3679,6 +3582,21 @@ ${modelList}`;
           </div>
         </div>
         
+        {/* Which AI answers, before the first prompt as well: once there is one, the prompts row has this button */}
+        {!urlConversationId && !messages.some(m => m.role === 'user') && pays && (
+          <button
+            data-private=""
+            data-wikiware-keep=""
+            data-story="account"
+            onClick={() => openAccountModal()}
+            className="absolute right-4 z-50 flex h-9 items-center rounded-full border-2 border-primary/30 bg-background px-3 text-xs font-medium text-muted-foreground shadow-md transition-all hover:border-primary/50 hover:bg-muted"
+            style={{ top: isTopSectionCollapsed ? '16px' : `${headerHeight + 12}px` }}
+            title={pays === 'own' || pays === 'copilot' || pays === 'plans' ? own.line.text : 'Which AI answers'}
+          >
+            {ACCOUNT_LABELS[pays]}
+          </button>
+        )}
+
         {/* Mobile-only: Floating controls at top-left - ONLY show in new conversation state (no status bar visible) */}
         {/* Also check !urlConversationId to avoid race condition when loading existing conversation */}
         {!urlConversationId && !messages.some(m => m.role === 'user') && (
@@ -3724,35 +3642,18 @@ ${modelList}`;
           {/* Status Bar - Fixed at top of chat area (show only when current conversation has user messages) */}
           {messages.some(m => m.role === 'user') && (
             <div className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm">
-              {/* Coaching Line - above prompts line (only shown when coaching is enabled) */}
-              {messages.some(m => m.role === 'user' && !m.overwritten) && isCoachingEnabled && (
-                <div className="px-4 py-2 border-b border-border/30">
-                  <CoachingLine
-                    pointer={coachingPointer}
-                    fullPrompt={coachingFullPrompt}
-                    apiMetadata={coachingApiMetadata}
-                    isLoading={isCoachingLoading}
-                    isEnabled={isCoachingEnabled}
-                    onToggle={toggleCoaching}
-                    onPrevious={goToPreviousCoaching}
-                    onNext={goToNextCoaching}
-                    hasPrevious={coachingHasPrevious}
-                    hasNext={coachingHasNext}
-                    showHelp={shouldShowHelp('_coaching row', hasHelp('_coaching row'))}
-                    helpText={getHelpText('_coaching row') || ''}
-                    onHelpViewed={() => markInteracted('_coaching row')}
-                    prodMode={prodMode}
-                  />
-                </div>
-              )}
-              
-              {/* 🎯 PHASE 1: Prompt Status Buttons Row - P1, P2, etc line + honor system button */}
+              {/* Phones: prompts and dots share one row, dots first. Desktop (lg): two rows, prompts first. */}
+              <div className="flex flex-wrap items-center lg:block">
+              {/* 🎯 PHASE 1: Prompt Status Buttons Row - P1, P2, etc line + account button */}
               {messages.some(m => m.role === 'user' && !m.overwritten) && (
+                <div className={`order-2 min-w-0 flex-1 overflow-x-auto lg:block lg:overflow-visible ${areMobileControlsExpanded ? 'hidden' : ''}`}>
                 <HoverHelpTooltip
                   helpText={getHelpText('_prompts_box row') || ''}
                   enabled={!shouldShowHelp('_prompts_box row', hasHelp('_prompts_box row')) && hasHelp('_prompts_box row')}
                 >
-                <div className="px-4 py-2 flex items-center justify-center">
+                <div className="ml-auto w-max pr-3 py-2 flex items-center lg:ml-0 lg:w-auto lg:px-4 lg:justify-center">
+                  {/* On a phone this row and the dots share one line, with no room for a question mark of the site's story */}
+                  <span data-story="account" aria-hidden="true" className="hidden lg:block w-1 h-4" />
                   <div className="flex items-center gap-2">
                     {(() => {
                       const sortedPrompts = messages
@@ -3777,60 +3678,38 @@ ${modelList}`;
                       });
                     })()}
                     
-                    {/* Account Button - shows user email/balance for EUMPWU users, or legacy honor system */}
+                    {/* Account button: which AI answers */}
                     <button
+                      data-private=""
+                      data-wikiware-keep=""
                       onClick={() => {
-                        if (user?.email && personalBalance?.hasKey) {
-                          // EUMPWU user - toggle account details
-                          setIsHonorSystemExpanded(!isHonorSystemExpanded);
-                        } else {
-                          // Anonymous user - open Stripe payment
-                          handleContributeClick();
-                        }
+                        if (pays === 'balance') setIsBalanceDetailsOpen(!isBalanceDetailsOpen);
+                        else openAccountModal();
                       }}
                       className={`flex items-center justify-center gap-1 h-6 px-2 rounded transition-all cursor-pointer ${
-                        isHonorSystemExpanded 
-                          ? 'bg-foreground/20 hover:bg-foreground/25' 
+                        isBalanceDetailsOpen
+                          ? 'bg-foreground/20 hover:bg-foreground/25'
                           : 'bg-foreground/10 hover:bg-foreground/15'
                       }`}
-                      title={
-                        user?.email && personalBalance?.hasKey
-                          ? (isHonorSystemExpanded ? 'Hide account details' : 'Show account details')
-                          : user?.email
-                            ? 'Your sub-key remaining | OpenRouter account credits (updated on each send system-wide) & change vs previous send'
-                            : 'Sign up and add funds'}
+                      title={pays === 'own' || pays === 'copilot' || pays === 'plans' ? own.line.text : pays === 'balance' ? 'What is left of your ionoff balance' : 'Which AI answers'}
                     >
                       <span className="text-[10px] text-muted-foreground font-medium whitespace-nowrap">
-                        {user?.email &&
-                        personalBalance &&
-                        (personalBalance.hasKey ||
-                          personalBalance.openRouterManagementRemaining != null) ? (
+                        {pays === 'balance' && personalBalance ? (
                           <>
-                            {user.email.split('@')[0]}:
-                            {personalBalance.hasKey ? (
-                              <> ${personalBalance.balance.toFixed(2)}</>
-                            ) : (
-                              <> —</>
-                            )}
-                            {personalBalance.openRouterManagementRemaining != null ? (
-                              <>
-                                {' '}
-                                | ${personalBalance.openRouterManagementRemaining.toFixed(2)}
-                                {personalBalance.openRouterManagementDelta != null ? (
-                                  <>
-                                    {' '}
-                                    (
-                                    {personalBalance.openRouterManagementDelta >= 0 ? '+' : ''}
-                                    ${personalBalance.openRouterManagementDelta.toFixed(2)})
-                                  </>
-                                ) : null}
-                              </>
-                            ) : null}
+                            {/* Phones: just what is left */}
+                            <span className="lg:hidden">{formatUsd(personalBalance.balance)}</span>
+                            <span className="hidden lg:inline">
+                              {user?.email ? `${user.email.split('@')[0]}: ` : ''}{formatUsd(personalBalance.balance)}
+                              {personalBalance.openRouterManagementRemaining != null && (
+                                <> | {formatUsd(personalBalance.openRouterManagementRemaining)}</>
+                              )}
+                              {personalBalance.openRouterManagementRemaining != null &&
+                                personalBalance.openRouterManagementDelta != null && (
+                                <> ({formatUsd(personalBalance.openRouterManagementDelta, true)})</>
+                              )}
+                            </span>
                           </>
-                        ) : (
-                          // Anonymous user - prompt to sign up
-                          <>anonymous</>
-                        )}
+                        ) : ACCOUNT_LABELS[pays || 'free']}
                       </span>
                     </button>
 
@@ -3842,28 +3721,16 @@ ${modelList}`;
                         size="sm"
                       />
                     )}
-
-                    {/* icoach button - shown when coaching is disabled, allows re-enabling */}
-                    {!isCoachingEnabled && (
-                      <button
-                        onClick={toggleCoaching}
-                        className="flex items-center justify-center gap-1 h-6 px-2 rounded transition-all cursor-pointer bg-foreground/10 hover:bg-foreground/15"
-                        title="Enable coaching"
-                      >
-                        <span className="text-[10px] text-muted-foreground font-medium whitespace-nowrap">
-                          icoach
-                        </span>
-                      </button>
-                    )}
                   </div>
                 </div>
                 </HoverHelpTooltip>
+                </div>
               )}
-              
+
               {/* Response Dots Row - Dot line with mobile triplet controls */}
-              <div className="px-4 py-3 flex items-center justify-center relative">
-                {/* Mobile-only: Triplet controls - left side, absolutely positioned to not affect centered dots */}
-                <div className="lg:hidden absolute left-4 top-1/2 -translate-y-1/2 flex items-center gap-2 z-10">
+              <div className="order-1 px-3 py-2 flex items-center gap-3 relative lg:px-4 lg:py-3 lg:justify-center">
+                {/* Mobile-only: Triplet controls - in the flow, so they can never cover a dot */}
+                <div className="lg:hidden flex items-center gap-2">
                   {areMobileControlsExpanded ? (
                     // Expanded state: show all 3 controls with collapse button
                     <>
@@ -3967,6 +3834,7 @@ ${modelList}`;
                   enabled={!shouldShowHelp('_dots row', hasHelp('_dots row')) && hasHelp('_dots row')}
                 >
                 <div className="flex items-center justify-center gap-2">
+                  <span data-story="dots" aria-hidden="true" className="hidden lg:block w-1 h-4" />
                   <ResponseDots
                     messages={messages}
                     selectedModelsCount={selectedModels.length}
@@ -3993,7 +3861,7 @@ ${modelList}`;
                 
                 {/* Clean View Toggle - Right side (absolute positioned) - hidden in prodMode */}
                 {!prodMode && (
-                  <label className="absolute right-4 flex items-center gap-2 cursor-pointer">
+                  <label className="flex items-center gap-2 cursor-pointer lg:absolute lg:right-4">
                     <button
                       onClick={() => setCleanViewEnabled(!cleanViewEnabled)}
                       className={`
@@ -4011,9 +3879,10 @@ ${modelList}`;
                         `}
                       />
                     </button>
-                    <span className="text-sm text-gray-400">cleanview</span>
+                    <span className="hidden sm:inline text-sm text-gray-400">cleanview</span>
                   </label>
                 )}
+              </div>
               </div>
             </div>
           )}
@@ -4021,6 +3890,7 @@ ${modelList}`;
             <ChatWindow 
             messages={messages} 
             onSendMessage={handleSendMessage}
+            returnedPrompt={returnedPrompt}
             onEditPrompt={handleEditPrompt}
             disabled={authLoading || conversationLoading || !user}
             highlighting={highlighting}
@@ -4107,9 +3977,9 @@ ${modelList}`;
           isBottomSectionCollapsed ? 'hidden' : 'block'
         }`}>
           {/* Mobile-only: Bottom windowshade control - shown when prompt box is open and there are messages */}
-          {/* Positioned to be equidistant between prompt box top line and section delimiter */}
+          {/* Beside the row of buttons, whole inside the bar: on the line it lay half over the answers */}
           {messages.length > 0 && !isBottomSectionCollapsed && (
-            <div className="lg:hidden absolute -top-5 left-4 z-10 flex items-center gap-3">
+            <div className="lg:hidden absolute top-3 left-2 z-10 flex items-center gap-3">
               <Button
                 variant="outline"
                 size="sm"
@@ -4131,7 +4001,7 @@ ${modelList}`;
               canSendNextPrompt={canSendNextPrompt}
               isInitialState={false}
               placeholder={instructions.inConversation}
-              initialMessage={editingPromptContent}
+              initialMessage={editingPromptContent || returnedPrompt}
               editingPromptId={editingPromptId}
               onClearEdit={handleClearEdit}
               webEnabled={webEnabled}
@@ -4169,41 +4039,18 @@ ${modelList}`;
         </div>
       </div>
 
-      {/* Contribution Notification Toast */}
-      {contributionNotification && (
-        <div 
-          className={`fixed top-4 left-1/2 transform -translate-x-1/2 z-50 px-6 py-3 rounded-lg shadow-lg transition-all ${
-            contributionNotification.type === 'success' 
-              ? 'bg-green-600 text-white' 
-              : 'bg-amber-600 text-white'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {contributionNotification.type === 'success' ? (
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
-            ) : (
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            )}
-            <span>{contributionNotification.message}</span>
-            <button 
-              onClick={() => setContributionNotification(null)}
-              className="ml-2 hover:opacity-70"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      {/* Sign-in toast */}
+      {signInNotice && (
+        <div className="fixed top-4 left-1/2 transform -translate-x-1/2 z-50 px-6 py-3 rounded-lg shadow-lg bg-green-600 text-white">
+          <span data-private="">{signInNotice}</span>
         </div>
       )}
 
-      {/* Contribute Modal */}
-      <ContributeModal
-        isOpen={isContributeModalOpen}
-        onClose={() => setIsContributeModalOpen(false)}
-        isRegisteredUser={!!(personalBalance?.hasKey || isAuthenticatedWithEmail())}
+      <AccountModal
+        isOpen={isAccountModalOpen}
+        onClose={() => setIsAccountModalOpen(false)}
+        email={user?.email}
+        message={accountMessage}
       />
 
       {/* Coopital Voting Modal */}
@@ -4214,164 +4061,43 @@ ${modelList}`;
         />
       )}
 
-      {/* Legacy PasswordGateModal and LoginModal removed - EUMPWU enforces payment */}
-
-      {/* Insufficient Funds Modal (EUMPWU) */}
-      {isInsufficientFundsModalOpen && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(0, 0, 0, 0.7)' }}
-        >
-          <div 
-            className={`
-              relative w-full max-w-md rounded-2xl shadow-2xl p-6
-              ${isDarkMode 
-                ? 'bg-gray-900 text-gray-100 border border-gray-700' 
-                : 'bg-white text-gray-900 border border-gray-200'
-              }
-            `}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Close button */}
-            <button
-              onClick={() => {
-                setIsInsufficientFundsModalOpen(false);
-                setPendingMessageData(null);
-              }}
-              className={`
-                absolute top-4 right-4 p-1 rounded-full transition-colors
-                ${isDarkMode 
-                  ? 'text-gray-400 hover:text-gray-200 hover:bg-gray-800' 
-                  : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'
-                }
-              `}
-              aria-label="Close"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            {/* Header */}
-            <div className="mb-6">
-              <h2 className={`text-xl font-semibold mb-2 ${isDarkMode ? 'text-gray-100' : 'text-gray-900'}`}>
-                💰 Add Funds to Continue
-              </h2>
-              <p className={`text-sm ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>
-                {userBalanceInfo?.hasKey 
-                  ? `Your balance is $${(userBalanceInfo?.balance || 0).toFixed(2)}. Please add funds to send more prompts.`
-                  : 'Please add funds to start using ionoff.'
-                }
-              </p>
-            </div>
-
-            {/* Balance info */}
-            {userBalanceInfo?.hasKey && (
-              <div 
-                className={`
-                  mb-6 p-4 rounded-lg text-sm
-                  ${isDarkMode 
-                    ? 'bg-gray-800 border border-gray-700' 
-                    : 'bg-gray-50 border border-gray-200'
-                  }
-                `}
-              >
-                <div className="flex justify-between mb-2">
-                  <span>Current Balance:</span>
-                  <span className="font-medium">${(userBalanceInfo?.balance || 0).toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between mb-2">
-                  <span>Total Limit:</span>
-                  <span>${(userBalanceInfo?.limit || 0).toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Total Usage:</span>
-                  <span>${(userBalanceInfo?.usage || 0).toFixed(2)}</span>
-                </div>
-              </div>
-            )}
-
-            {/* Message */}
-            <p className={`text-sm mb-6 ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
-              ionoff uses a pay-for-what-you-use model. Add funds to your account to continue sending prompts to AI models.
-            </p>
-
-            {/* Buttons */}
-            <div className="flex gap-3">
-              <button
-                onClick={() => {
-                  setIsInsufficientFundsModalOpen(false);
-                  setPendingMessageData(null);
-                }}
-                className={`
-                  flex-1 py-3 px-4 rounded-lg font-medium transition-colors
-                  ${isDarkMode
-                    ? 'bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700'
-                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-300'
-                  }
-                `}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  // Store the pending prompt before going to Stripe
-                  if (pendingMessageData) {
-                    storePendingPrompt(pendingMessageData.content, pendingMessageData.plusHumanContent);
-                  }
-                  setIsInsufficientFundsModalOpen(false);
-                  invalidateBalanceCache(); // Clear cache so next check is fresh
-                  setIsContributeModalOpen(true); // Open contribute modal
-                }}
-                className={`
-                  flex-1 py-3 px-4 rounded-lg font-medium transition-all
-                  ${isDarkMode
-                    ? 'bg-blue-600 hover:bg-blue-500 text-white'
-                    : 'bg-blue-600 hover:bg-blue-700 text-white'
-                  }
-                `}
-              >
-                Add Funds
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      
-      {/* Account / Honor System Modal Overlay */}
-      {isHonorSystemExpanded && (
+      {/* What is left of an ionoff balance */}
+      {isBalanceDetailsOpen && (
         <div 
           className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center pt-[15vh]"
-          onClick={() => setIsHonorSystemExpanded(false)}
+          onClick={() => setIsBalanceDetailsOpen(false)}
         >
           <div 
             className="relative bg-background border border-border rounded-lg p-6 max-w-lg mx-4 shadow-xl"
+            data-private=""
+            data-wikiware-keep=""
             onClick={(e) => e.stopPropagation()}
           >
             {/* Close button */}
             <button
-              onClick={() => setIsHonorSystemExpanded(false)}
+              onClick={() => setIsBalanceDetailsOpen(false)}
               className="absolute top-4 right-4 text-muted-foreground hover:text-foreground transition-colors"
             >
               <X className="h-5 w-5" />
             </button>
             
-            {/* EUMPWU User View - has personal OpenRouter key */}
-            {user?.email && personalBalance?.hasKey ? (
+            {personalBalance && (
               <div className="space-y-4">
                 {/* User Email Header with Actions */}
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-muted-foreground">{user.email}</span>
+                  <span className="text-sm text-muted-foreground">{user?.email}</span>
                   <button
                     onClick={() => {
-                      setIsHonorSystemExpanded(false);
-                      handleContributeClick();
+                      setIsBalanceDetailsOpen(false);
+                      openAccountModal();
                     }}
                     className="text-xs px-2 py-1 rounded bg-green-600 hover:bg-green-500 text-white transition-colors"
                   >
-                    add $
+                    use another account
                   </button>
                   <button
                     onClick={async () => {
-                      setIsHonorSystemExpanded(false);
+                      setIsBalanceDetailsOpen(false);
                       const { signOut } = await import('../../services/authService');
                       await signOut();
                     }}
@@ -4437,7 +4163,7 @@ ${modelList}`;
                 
                 {/* Fee Notes */}
                 <div className="text-xs text-muted-foreground/70 space-y-0.5">
-                  <p><sup>1</sup>Stripe charges 2.9% + $0.30 per transaction</p>
+                  <p><sup>1</sup>Stripe charged 2.9% + $0.30 per transaction</p>
                   <p><sup>2</sup>OpenRouter charges 3% Maryland sales tax</p>
                   <p><sup>3</sup>OpenRouter charges 1.055× the per-token fees set by the AI manufacturers</p>
                   <p><sup>4</sup>your share of ionoff system overhead since your first prompt ({personalBalance.coopitalShare > 0 ? `${(personalBalance.coopitalShare * 100).toFixed(2)}%` : '0%'} coopital)</p>
@@ -4448,50 +4174,15 @@ ${modelList}`;
                 {/* Coopitalism Explainer */}
                 <div className="text-sm text-muted-foreground pt-2 border-t border-border space-y-2">
                   <p>
-                    ionoff is a family hobby project, but AIs cost real money to use. 
-                    Each user pays for what their individual usage costs. 
-                    As a coop member, you share in system overhead and anonymous user costs proportional to your usage ({personalBalance.coopitalShare > 0 ? `${(personalBalance.coopitalShare * 100).toFixed(2)}%` : '0%'} of ${personalBalance.systemTotalAiUsage > 0 ? `$${personalBalance.systemTotalAiUsage.toFixed(2)}` : '$0.00'} total).
+                    ionoff is a family hobby project and no longer takes money. What is left here works until it is used up.
+                    After that, free AI answers, or an AI account of your own.
+                    As a coop member, you share in system overhead and anonymous user costs proportional to your usage ({personalBalance.coopitalShare > 0 ? `${(personalBalance.coopitalShare * 100).toFixed(2)}%` : '0%'} of {personalBalance.systemTotalAiUsage > 0 ? `$${personalBalance.systemTotalAiUsage.toFixed(2)}` : '$0.00'} total).
                   </p>
                   <p className="text-xs text-muted-foreground/70">
                     Vote on the red and green badges above to set cooperative parameters.
                   </p>
                 </div>
               </div>
-            ) : balanceData ? (
-              // Legacy Honor System View
-              <div className="space-y-4">
-                {/* Community Balance */}
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">community balance:</span>
-                  <BalanceSparkline data={balanceData.sparklineData} />
-                  <span>{formatCurrency(balanceData.displayBalance)}</span>
-                </div>
-                
-                {/* User Impact */}
-                <div>
-                  <span className="font-medium">your impact: </span>
-                  <span className={balanceData.userImpact >= 0 ? 'text-green-500' : 'text-red-500'}>
-                    {formatCurrency(balanceData.userImpact, true)}
-                  </span>
-                </div>
-                
-                {/* Honor System Message */}
-                <div className="text-muted-foreground">
-                  <span>honor system: please </span>
-                  <button
-                    onClick={() => {
-                      setIsHonorSystemExpanded(false);
-                      handleContributeClick();
-                    }}
-                    className="underline hover:text-foreground transition-colors cursor-pointer"
-                  >
-                    contribute
-                  </button>
-                  <span> to make your impact positive. proceeds go only to covering cost of use by all ({balanceData.activeUserCount}).</span>
-                </div>
-              </div>
-            ) : (
-              <div className="text-muted-foreground">Loading balance data...</div>
             )}
           </div>
         </div>

@@ -1,5 +1,7 @@
 import * as logger from "firebase-functions/logger";
 import axios from "axios";
+import {onFreeModels} from "./accounting/payer";
+import {googleKey, payer} from "./accounting/payer";
 
 /**
  * Rate limit tracker for direct Gemini API
@@ -215,9 +217,10 @@ export async function callGeminiWithFallback(
   options: GeminiCallOptions
 ): Promise<GeminiCallResult> {
   // Use keys from options (passed from secrets) or fall back to env
-  const googleApiKey = options.googleApiKey || process.env.GOOGLE_API_KEY;
+  // When the visitor's own account or free AI pays, only that may be used
+  const googleApiKey = googleKey() && (options.googleApiKey || googleKey());
   const openRouterApiKey = options.openRouterApiKey ||
-    process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY || payer.getStore()?.key;
 
   const attemptHistory: Array<{
     attempt: number;
@@ -469,7 +472,7 @@ export async function callGeminiWithFallback(
             content: result.content,
             usage: result.usage,
             costUSD: result.costUSD,
-            modelUsed: openRouterModelId,
+            modelUsed: result.answeredBy || openRouterModelId,
             provider: "OpenRouter",
             attemptHistory,
           };
@@ -665,7 +668,7 @@ export async function callGeminiWithFallback(
           content: result.content,
           usage: result.usage,
           costUSD: result.costUSD,
-          modelUsed: housekeepingOpenRouterModel,
+          modelUsed: result.answeredBy || housekeepingOpenRouterModel,
           provider: "OpenRouter",
           attemptHistory,
         };
@@ -730,7 +733,7 @@ export async function callGeminiWithFallback(
             content: result.content,
             usage: result.usage,
             costUSD: result.costUSD,
-            modelUsed: topModel,
+            modelUsed: result.answeredBy || topModel,
             provider: "OpenRouter",
             attemptHistory,
           };
@@ -788,7 +791,7 @@ export async function callGeminiWithFallback(
             content: result.content,
             usage: result.usage,
             costUSD: result.costUSD,
-            modelUsed: secondModel,
+            modelUsed: result.answeredBy || secondModel,
             provider: "OpenRouter",
             attemptHistory,
           };
@@ -1058,6 +1061,8 @@ async function callGeminiViaOpenRouter(
     },
     costUSD,
     elapsedSeconds: elapsedTime,
+    // On free AI another model may have been sent for the one that was asked (accounting/payer.ts, fit)
+    answeredBy: onFreeModels() ? response.data?.model as string | undefined : undefined,
   };
 }
 

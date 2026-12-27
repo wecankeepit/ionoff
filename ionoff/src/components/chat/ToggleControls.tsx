@@ -69,7 +69,7 @@ export const ToggleControls: React.FC<ToggleControlsProps> = ({
      transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600
      ${isActive
        ? 'text-white border border-white/70 dark:border-white/70'
-       : 'text-gray-400 border border-transparent'
+       : 'text-gray-300 border border-transparent'
      }`;
 
   return (

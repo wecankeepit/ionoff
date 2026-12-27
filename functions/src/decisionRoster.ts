@@ -11,7 +11,7 @@
 import axios from "axios";
 import * as admin from "firebase-admin";
 import * as logger from "firebase-functions/logger";
-import {onRequest} from "firebase-functions/v2/https";
+import {maintenanceRequest} from "./maintenance";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import {buildDecisionRoster, DEFAULT_ROSTER_ORDER} from "./instantJudging";
 
@@ -75,7 +75,7 @@ export const updateDecisionRosterDaily = onSchedule(
 );
 
 // Manual trigger.
-export const triggerUpdateDecisionRoster = onRequest(
+export const triggerUpdateDecisionRoster = maintenanceRequest(
   {timeoutSeconds: 120, maxInstances: 2},
   async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");

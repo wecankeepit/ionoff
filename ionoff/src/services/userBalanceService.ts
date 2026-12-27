@@ -1,28 +1,39 @@
 /**
- * User Balance Service - Checks user's OpenRouter balance for EUMPWU
- * 
- * EUMPWU = Each User Must Pay What They Use
- * Users must have sufficient balance in their personal OpenRouter key to send prompts.
+ * Which AI answers this user's prompts: an account of their own, what is left of an ionoff balance, or free AI.
  */
 
 import { getFunctions, httpsCallable } from 'firebase/functions';
+import { chatsOn } from '../wikiware/ionoffAccount';
+
+export type Pays = 'own' | 'copilot' | 'plans' | 'balance' | 'free';
 
 export interface UserBalanceResult {
   success: boolean;
+  pays?: Pays;
   canSend: boolean;
   hasKey: boolean;
   balance: number;
   limit: number;
   usage: number;
   message?: string;
-  /** Max AIs for anonymous try-before-pay users (null = no cap) */
+  /** Max AIs on free AI, on a GitHub Copilot plan and on subscriptions asked through onebrowser (null = no cap) */
   maxAis?: number | null;
+  /** The AIs that answer on free AI right now, as OpenRouter ids */
+  seats?: string[];
   /** OpenRouter management key credits remaining (GET /credits), updated each global send */
   openRouterManagementRemaining?: number | null;
   /** Change vs previous send-triggered sample */
   openRouterManagementDelta?: number | null;
   openRouterManagementUpdatedAt?: string | null;
 }
+
+/** Some free AI may not serve visitors in Europe. Only this much is sent, not the time zone itself. */
+export const inEurope = (): boolean => /^Europe\//.test(Intl.DateTimeFormat().resolvedOptions().timeZone);
+
+/** The same number is in functions/src/copilotCouncil.ts and, for subscriptions asked through onebrowser, in plansCouncil.ts. */
+export const COPILOT_MAX_AIS = 3;
+/** Free AI takes as many (FREE_MAX_AIS in functions/src/accounting/payer.ts). */
+export const FREE_MAX_AIS = 3;
 
 // Cache balance check results for 30 seconds to avoid excessive API calls
 let cachedResult: UserBalanceResult | null = null;
@@ -35,6 +46,9 @@ const CACHE_TTL_MS = 30000; // 30 seconds
  * @returns UserBalanceResult with canSend flag and balance info
  */
 export async function checkUserBalance(): Promise<UserBalanceResult> {
+  const pays = chatsOn();
+  if (pays) return { success: true, pays, canSend: true, hasKey: false, balance: 0, limit: 0, usage: 0, maxAis: pays === 'own' ? null : COPILOT_MAX_AIS };
+
   // Return cached result if still valid
   const now = Date.now();
   if (cachedResult && (now - cacheTimestamp) < CACHE_TTL_MS) {
@@ -48,7 +62,7 @@ export async function checkUserBalance(): Promise<UserBalanceResult> {
     const functions = getFunctions();
     const checkBalance = httpsCallable(functions, 'checkUserBalanceEndpoint');
     
-    const result = await checkBalance({});
+    const result = await checkBalance(inEurope() ? { region: 'eea' } : {});
     const data = result.data as UserBalanceResult;
 
     // Cache the result
@@ -80,19 +94,10 @@ export async function checkUserBalance(): Promise<UserBalanceResult> {
 
 /**
  * Clear the cached balance result
- * Call this after user contributes funds
+ * Call this when who pays may have changed
  */
 export function invalidateBalanceCache(): void {
   cachedResult = null;
   cacheTimestamp = 0;
   console.log('📊 [UserBalance] Cache invalidated');
-}
-
-/**
- * Format balance for display
- */
-export function formatBalance(balance: number): string {
-  if (balance <= 0) return '$0.00';
-  if (balance < 0.01) return `$${balance.toFixed(4)}`;
-  return `$${balance.toFixed(2)}`;
 }

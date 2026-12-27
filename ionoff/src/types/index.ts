@@ -4,7 +4,6 @@ export interface User {
   email?: string;
   displayName?: string;
   createdAt: Date;
-  stripeCustomerId?: string;
   balanceUSD: number;
   arenaCredits: number;
 }
@@ -156,6 +155,7 @@ export interface Message {
     humanDatasetSessionId?: string; // Session ID when prompt/response came from the human dataset
     humanDatasetSessionTitle?: string; // Session title when prompt/response came from the human dataset
     activeRubricId?: string; // Custom review rubric ID if custom review is enabled
+    region?: 'eea'; // The visitor's browser is in Europe, where some free AI may not be used
     instantJudging?: boolean; // Level 0: a panel of decision models grades instead of the AIs (absent/false otherwise)
     selectedModels: Array<{
       openrouterId: string;
@@ -167,6 +167,11 @@ export interface Message {
   // Level 0 (instant judging), written to the user message by the backend before any grade
   instantJudgePanel?: string[]; // OpenRouter IDs of the judges actually used, in order
   instantJudgingFallback?: boolean; // True if the switch was off and the turn ran as level 1
+  searching?: string; // Written by the backend: the words it searches the web for, before the free AIs answer
+  gradingDone?: boolean; // Written by the backend: no more peer grades will come, even if some are missing
+  status?: string; // "failed": no answer will come to this prompt
+  failureMessage?: string; // What the visitor reads then
+  failureReason?: string; // FREE_USED_UP, FREE_FAILED, COPILOT_FAILED or PLANS_FAILED: no AI gave an answer
 
   // +Human response content (user messages only, when plusHumanEnabled)
   plusHumanContent?: string;
@@ -316,7 +321,6 @@ export interface Transaction {
   type: 'credit' | 'debit';
   amountUSD: number;
   timestamp: Date;
-  stripePaymentIntentId?: string;
   relatedMessageId?: string;
 }
 

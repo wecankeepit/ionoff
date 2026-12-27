@@ -4,6 +4,8 @@ import './index.css';
 import App from './App';
 import reportWebVitals from './reportWebVitals';
 import './utils/gradeDiagnostics'; // Load diagnostics tool
+import { startStory } from './wikiware/ionoffStory';
+import { startWikiware } from './wikiware/start';
 
 // Global error handler to catch Firestore internal assertion errors
 window.addEventListener('error', (event) => {
@@ -30,6 +32,8 @@ const root = ReactDOM.createRoot(
 root.render(
   <App />
 );
+startWikiware();
+void startStory();
 
 // If you want to start measuring performance in your app, pass a function
 // to log results (for example: reportWebVitals(console.log))

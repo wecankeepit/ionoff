@@ -7,7 +7,8 @@
  */
 
 import * as logger from "firebase-functions/logger";
-import {onCall, HttpsError} from "firebase-functions/v2/https";
+import {HttpsError} from "firebase-functions/v2/https";
+import {maintenanceCall} from "./maintenance";
 import {getFirestore, FieldValue} from "firebase-admin/firestore";
 
 const db = getFirestore();
@@ -230,7 +231,7 @@ async function backfillAllUsers(): Promise<BackfillResult> {
  * @param {any} request - Request with optional userId
  * @return {Promise<any>} Result object
  */
-export const backfillCreatorPriority = onCall(
+export const backfillCreatorPriority = maintenanceCall(
   {maxInstances: 1, timeoutSeconds: 540},
   async (request) => {
     const userId = request.data?.userId;

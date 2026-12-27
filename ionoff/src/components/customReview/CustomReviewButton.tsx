@@ -60,7 +60,7 @@ export const CustomReviewButton: React.FC<CustomReviewButtonProps> = ({
         onClick={handleClick}
         className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded text-xs font-medium
           transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600
-          ${isActive ? 'text-white border border-white/70 dark:border-white/70' : 'text-gray-400 border border-transparent'}`}
+          ${isActive ? 'text-white border border-white/70 dark:border-white/70' : 'text-gray-300 border border-transparent'}`}
         title={
           isActive 
             ? `Custom review active: ${activeRubric?.name || 'Unknown'}. Click to disable.`

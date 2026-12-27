@@ -110,55 +110,6 @@ function getProvisioningKey(): string {
 }
 
 /**
- * Create a new OpenRouter API key for a user
- *
- * @param userId - Firebase user ID
- * @param initialLimit - Initial spending limit in USD
- * @param name - Optional name for the key
- * @returns The created key data
- */
-export async function createUserKey(
-  userId: string,
-  initialLimit: number,
-  name?: string
-): Promise<{keyData: OpenRouterKeyData; fullKey: string}> {
-  const provisioningKey = getProvisioningKey();
-
-  const keyName = name || `ionoff-user-${userId.substring(0, 8)}`;
-
-  console.log(`Creating OpenRouter key for user ${userId} with limit $${initialLimit}`);
-
-  try {
-    const response = await axios.post(
-      `${OPENROUTER_API_BASE}/keys`,
-      {
-        name: keyName,
-        limit: initialLimit,
-        // No limit_reset - users must add more funds when depleted
-      },
-      {
-        headers: {
-          "Authorization": `Bearer ${provisioningKey}`,
-          "Content-Type": "application/json",
-        },
-        timeout: 30000,
-      }
-    );
-
-    const keyData = response.data.data as OpenRouterKeyData;
-    const fullKey = response.data.key as string; // Only returned on creation
-
-    console.log(`Created OpenRouter key: ${keyData.hash} for user ${userId}`);
-
-    return {keyData, fullKey};
-  } catch (error: any) {
-    const errMsg = error.response?.data?.error || error.message;
-    console.error("Failed to create OpenRouter key:", errMsg);
-    throw new Error(`Failed to create OpenRouter key: ${errMsg}`);
-  }
-}
-
-/**
  * Get details of an existing OpenRouter key
  *
  * @param keyHash - The key hash (from creation)
@@ -185,44 +136,6 @@ export async function getKeyDetails(
     const errMsg = error.response?.data?.error || error.message;
     console.error("Failed to get OpenRouter key details:", errMsg);
     throw new Error(`Failed to get key details: ${errMsg}`);
-  }
-}
-
-/**
- * Update an OpenRouter key's limit (add more funds)
- *
- * @param keyHash - The key hash
- * @param newLimit - New total limit (not increment)
- * @returns Updated key data
- */
-export async function updateKeyLimit(
-  keyHash: string,
-  newLimit: number
-): Promise<OpenRouterKeyData> {
-  const provisioningKey = getProvisioningKey();
-
-  console.log(`Updating OpenRouter key ${keyHash} limit to $${newLimit}`);
-
-  try {
-    const response = await axios.patch(
-      `${OPENROUTER_API_BASE}/keys/${keyHash}`,
-      {
-        limit: newLimit,
-      },
-      {
-        headers: {
-          "Authorization": `Bearer ${provisioningKey}`,
-          "Content-Type": "application/json",
-        },
-        timeout: 15000,
-      }
-    );
-
-    return response.data.data as OpenRouterKeyData;
-  } catch (error: any) {
-    const errMsg = error.response?.data?.error || error.message;
-    console.error("Failed to update OpenRouter key:", errMsg);
-    throw new Error(`Failed to update key limit: ${errMsg}`);
   }
 }
 
@@ -276,13 +189,12 @@ export async function checkUserBalance(userId: string): Promise<{
     .get();
 
   if (!userKeyDoc.exists) {
-    // User has no key - they need to contribute first
     return {
       canSend: false,
       balance: 0,
       limit: 0,
       usage: 0,
-      message: "Please add funds to continue using ionoff.",
+      message: "No ionoff balance.",
     };
   }
 
@@ -303,8 +215,7 @@ export async function checkUserBalance(userId: string): Promise<{
         balance,
         limit,
         usage,
-        message: `Balance too low ($${balance.toFixed(2)}). ` +
-                 "Please add funds to continue.",
+        message: `Your ionoff balance is used up ($${balance.toFixed(2)} left).`,
       };
     }
 
@@ -349,105 +260,14 @@ export async function getUserApiKey(userId: string): Promise<string | null> {
 }
 
 /**
- * Provision a new key for a user and store in Firestore
- * Called when user makes their first contribution
- *
- * @param userId - Firebase user ID
- * @param amount - Contribution amount in USD
- * @returns The created key info
- */
-export async function provisionUserKey(
-  userId: string,
-  amount: number
-): Promise<UserOpenRouterKey> {
-  const db = admin.firestore();
-  const now = admin.firestore.Timestamp.now();
-
-  // Create the key on OpenRouter
-  const {keyData, fullKey} = await createUserKey(userId, amount);
-
-  // Create masked label for display (first 10 + last 4)
-  const keyLabel = fullKey.length > 14 ?
-    `${fullKey.substring(0, 10)}...${fullKey.substring(fullKey.length - 4)}` :
-    fullKey;
-
-  // Store key info in Firestore
-  const userKeyInfo: UserOpenRouterKey = {
-    keyHash: keyData.hash,
-    keyLabel,
-    fullKey, // TODO: Consider encrypting this
-    createdAt: now,
-    lastFundedAt: now,
-    totalFunded: amount,
-  };
-
-  await db.doc(`users/${userId}/openRouter/keyInfo`).set(userKeyInfo);
-
-  console.log(`Provisioned OpenRouter key for user ${userId}: ${keyLabel}`);
-
-  return userKeyInfo;
-}
-
-/**
- * Add funds to an existing user's key
- * Called when user makes additional contributions
- *
- * @param userId - Firebase user ID
- * @param amount - Additional contribution amount in USD
- * @returns Updated key info
- */
-export async function addFundsToUserKey(
-  userId: string,
-  amount: number
-): Promise<{newLimit: number; balance: number}> {
-  const db = admin.firestore();
-  const now = admin.firestore.Timestamp.now();
-
-  // Get existing key info
-  const userKeyDoc = await db
-    .doc(`users/${userId}/openRouter/keyInfo`)
-    .get();
-
-  if (!userKeyDoc.exists) {
-    // No existing key - provision a new one
-    await provisionUserKey(userId, amount);
-    return {newLimit: amount, balance: amount};
-  }
-
-  const keyInfo = userKeyDoc.data() as UserOpenRouterKey;
-
-  // Get current key details to calculate new limit
-  const keyData = await getKeyDetails(keyInfo.keyHash);
-  const currentLimit = keyData.limit ?? 0;
-  const newLimit = currentLimit + amount;
-
-  // Update limit on OpenRouter
-  await updateKeyLimit(keyInfo.keyHash, newLimit);
-
-  // Update Firestore
-  await db.doc(`users/${userId}/openRouter/keyInfo`).update({
-    lastFundedAt: now,
-    totalFunded: admin.firestore.FieldValue.increment(amount),
-  });
-
-  console.log(
-    `Added $${amount} to user ${userId} key. New limit: $${newLimit}`
-  );
-
-  // Return new balance (limit - usage)
-  const balance = newLimit - keyData.usage;
-  return {newLimit, balance};
-}
-
-/**
  * System functionality types that have dedicated OR sub-keys
  */
 export type SystemFunctionality =
-  | "coaching"
   | "custom-rubric"
   | "daily-lists"
   | "linguistic-analysis"
-  | "try-before-pay";
+  | "try-before-pay"
+  | "free-chats";
 
 /**
  * System functionality key info stored in Firestore
@@ -492,11 +312,13 @@ export async function getSystemFunctionalityKey(
  *
  * @param functionality - The system functionality type
  * @param description - Human-readable description
+ * @param limit - The most the key may ever spend, in USD. Without it, no limit.
  * @returns The created key info
  */
 export async function provisionSystemFunctionalityKey(
   functionality: SystemFunctionality,
-  description: string
+  description: string,
+  limit?: number
 ): Promise<SystemFunctionalityKey> {
   const db = admin.firestore();
   const now = admin.firestore.Timestamp.now();
@@ -511,7 +333,7 @@ export async function provisionSystemFunctionalityKey(
     return existingDoc.data() as SystemFunctionalityKey;
   }
 
-  // Create key on OpenRouter (no limit for system keys)
+  // Create key on OpenRouter
   const provisioningKey = getProvisioningKey();
   const keyName = `ionoff-system-${functionality}`;
 
@@ -521,7 +343,7 @@ export async function provisionSystemFunctionalityKey(
     `${OPENROUTER_API_BASE}/keys`,
     {
       name: keyName,
-      // No limit - system keys track usage but aren't capped
+      ...(limit !== undefined && {limit}),
     },
     {
       headers: {
@@ -702,28 +524,4 @@ export async function isJubileeModeEnabled(): Promise<boolean> {
     console.error("Error checking jubileeMode:", error);
     return false; // Default to false (normal mode) on error
   }
-}
-
-/**
- * Get the effective API key for OpenRouter calls
- * Returns global key if jubileeMode is enabled, otherwise returns the provided key
- *
- * @param userOrSystemKey - The user's sub-key or system functionality key
- * @returns The key to use for OpenRouter API calls
- */
-export async function getEffectiveApiKey(
-  userOrSystemKey: string | null
-): Promise<string | null> {
-  const jubileeMode = await isJubileeModeEnabled();
-
-  if (jubileeMode) {
-    const globalKey = process.env.OPENROUTER_API_KEY;
-    if (globalKey) {
-      console.log("🎉 JubileeMode enabled - using global OpenRouter key");
-      return globalKey;
-    }
-    console.warn("JubileeMode enabled but no global OPENROUTER_API_KEY set");
-  }
-
-  return userOrSystemKey;
 }

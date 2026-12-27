@@ -1,16 +1,13 @@
 /**
  * Hook to calculate ionoff response costs using OR sub-key delta
  * 
- * Primary method: (post-prompt OR usage) - (pre-prompt OR usage) - (sum of individual AI costs) - (coaching cost)
- * Fallback method: Sum of all header-based costs for the prompt - (sum of individual AI costs) - (coaching cost)
+ * Primary method: (post-prompt OR usage) - (pre-prompt OR usage) - (sum of individual AI costs)
+ * Fallback method: Sum of all header-based costs for the prompt - (sum of individual AI costs)
  * 
  * Fallback is used when delta is unreliable:
  * - User clicked stop before EOP
  * - Parallel prompts were sent (multiple prompts in flight)
  * - User edited a prompt
- * 
- * Note: Coaching costs are subtracted because they're charged to the user's sub-key
- * but are not part of the ionoff synthesis/grading process.
  */
 
 import { useCallback, useRef, useEffect } from 'react';
@@ -24,7 +21,6 @@ interface PromptCostState {
   promptId: string;
   useFallback: boolean;
   prePromptOrUsage: number | null;
-  coachingCost: number | null; // Track coaching cost to subtract from delta
 }
 
 export const useIonoffCost = (conversationId: string | null) => {
@@ -59,7 +55,6 @@ export const useIonoffCost = (conversationId: string | null) => {
       promptId,
       useFallback: hasParallel, // Mark for fallback if parallel
       prePromptOrUsage: prePromptOrUsage ?? null,
-      coachingCost: null, // Will be set when coaching response arrives
     });
     
     console.log('💰 Prompt cost tracking started', {
@@ -68,18 +63,6 @@ export const useIonoffCost = (conversationId: string | null) => {
       prePromptOrUsage,
       activePrompts: activePromptIds.current.size,
     });
-  }, []);
-
-  /**
-   * Called when coaching response arrives with its cost
-   * Stores the cost for subtraction during ionoff cost calculation
-   */
-  const onCoachingCostReceived = useCallback((promptId: string, coachingCost: number) => {
-    const state = promptCostStates.current.get(promptId);
-    if (state) {
-      state.coachingCost = coachingCost;
-      console.log('💰 Coaching cost received for prompt', { promptId, coachingCost });
-    }
   }, []);
 
   /**
@@ -98,11 +81,8 @@ export const useIonoffCost = (conversationId: string | null) => {
    * Calculate ionoff response cost after it arrives
    * Returns the calculated cost or null if calculation fails
    * 
-   * Formula (delta): totalPromptCost - sumOfAiCosts - coachingCost
-   * Formula (fallback): totalFromHeaders - sumOfAiCosts - coachingCost
-   * 
-   * We subtract coaching cost because it's charged to the user's sub-key
-   * but is NOT part of the ionoff synthesis/grading process.
+   * Formula (delta): totalPromptCost - sumOfAiCosts
+   * Formula (fallback): totalFromHeaders - sumOfAiCosts
    */
   const calculateIonoffCost = useCallback(async (
     ionoffMessage: Message,
@@ -121,9 +101,6 @@ export const useIonoffCost = (conversationId: string | null) => {
     const prePromptOrUsage = userPrompt?.prePromptOrUsage ?? state?.prePromptOrUsage;
     const useFallback = state?.useFallback || userPrompt?.useFallbackCost || !prePromptOrUsage;
     
-    // Get coaching cost (if coaching ran for this prompt)
-    const coachingCost = state?.coachingCost || 0;
-
     // Get individual AI response costs for this prompt
     const aiResponses = allMessages.filter(m => 
       m.role === 'assistant' &&
@@ -141,7 +118,6 @@ export const useIonoffCost = (conversationId: string | null) => {
       promptId, 
       numResponses: aiResponses.length,
       sumOfAiCosts,
-      coachingCost,
     });
 
     if (useFallback) {
@@ -157,14 +133,13 @@ export const useIonoffCost = (conversationId: string | null) => {
       
       const totalFromHeaders = allAssistantMessages.reduce((sum, m) => sum + (m.costUSD || 0), 0);
       
-      // ionoff cost = total - individual AI costs - coaching cost (all displayed separately)
-      const ionoffCost = Math.max(0, totalFromHeaders - sumOfAiCosts - coachingCost);
+      // ionoff cost = total - individual AI costs (all displayed separately)
+      const ionoffCost = Math.max(0, totalFromHeaders - sumOfAiCosts);
       
       console.log('💰 Fallback ionoff cost calculated', {
         promptId,
         totalFromHeaders,
         sumOfAiCosts,
-        coachingCost,
         ionoffCost,
       });
       
@@ -189,15 +164,15 @@ export const useIonoffCost = (conversationId: string | null) => {
           m.costUSD !== undefined
         );
         const totalFromHeaders = allAssistantMessages.reduce((sum, m) => sum + (m.costUSD || 0), 0);
-        const ionoffCost = Math.max(0, totalFromHeaders - sumOfAiCosts - coachingCost);
+        const ionoffCost = Math.max(0, totalFromHeaders - sumOfAiCosts);
         return { cost: ionoffCost, method: 'fallback' };
       }
       
       const postPromptOrUsage = data.usage;
       const totalPromptCost = postPromptOrUsage - (prePromptOrUsage || 0);
       
-      // ionoff cost = total prompt cost - individual AI costs - coaching cost
-      const ionoffCost = Math.max(0, totalPromptCost - sumOfAiCosts - coachingCost);
+      // ionoff cost = total prompt cost - individual AI costs
+      const ionoffCost = Math.max(0, totalPromptCost - sumOfAiCosts);
       
       console.log('💰 Delta ionoff cost calculated', {
         promptId,
@@ -205,7 +180,6 @@ export const useIonoffCost = (conversationId: string | null) => {
         postPromptOrUsage,
         totalPromptCost,
         sumOfAiCosts,
-        coachingCost,
         ionoffCost,
       });
       
@@ -220,7 +194,7 @@ export const useIonoffCost = (conversationId: string | null) => {
         m.costUSD !== undefined
       );
       const totalFromHeaders = allAssistantMessages.reduce((sum, m) => sum + (m.costUSD || 0), 0);
-      const ionoffCost = Math.max(0, totalFromHeaders - sumOfAiCosts - coachingCost);
+      const ionoffCost = Math.max(0, totalFromHeaders - sumOfAiCosts);
       return { cost: ionoffCost, method: 'fallback' };
     }
   }, [conversationId]);
@@ -275,7 +249,6 @@ export const useIonoffCost = (conversationId: string | null) => {
     onPromptSent,
     onPromptStopped,
     onPromptComplete,
-    onCoachingCostReceived,
     calculateIonoffCost,
     persistIonoffCost,
   };

@@ -2,10 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Typewriter font - available globally but only used for taglines and typewriter page */
+/* Typewriter font - available globally but only used for taglines */
 @font-face {
   font-family: 'Special Elite';
-  src: url('./assets/typewriter/specialelite-webfont.woff2') format('woff2');
+  src: url('./assets/fonts/specialelite-webfont.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: fallback;
@@ -97,6 +97,35 @@
   .sidebar * {
     scrollbar-color: hsl(var(--muted-foreground)) hsl(var(--muted));
   }
+}
+
+/* The row for wishes about ionoff itself takes its room at the bottom (wikiware/box.js).
+   The visible screen, not the taller one a phone has once its address bar hides:
+   with 100vh the controls at the bottom were cut off. Older browsers keep 100vh. */
+@layer utilities {
+  .app-height {
+    height: calc(100vh - var(--wikiware-room, 0px));
+  }
+  @supports (height: 100dvh) {
+    .app-height {
+      height: calc(100dvh - var(--wikiware-room, 0px));
+    }
+  }
+}
+
+/* The panel of ionoff's story (wikiware/story.js) stands beside the page and not over it. On a phone it takes no width. */
+#root {
+  margin-right: var(--story-width, 0px);
+}
+wikiware-story {
+  --story-bg: hsl(var(--background));
+  --story-ink: hsl(var(--foreground));
+  --story-soft: hsl(var(--muted-foreground));
+  --story-edge: hsl(var(--border));
+  --story-link: #1d4ed8;
+}
+.dark wikiware-story {
+  --story-link: #93c5fd;
 }
 
 /* Protect strategic color choices from browser dark mode filters */

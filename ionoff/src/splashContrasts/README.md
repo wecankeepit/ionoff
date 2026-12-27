@@ -131,10 +131,3 @@ When re-enabled, test the following flows:
 2. Simplify state management (reduce number of flags)
 3. Fix CTA propagation issue for single-video intro
 4. Add skip/dismiss button for returning users who clear localStorage
-5. Consider A/B testing different intro approaches (splash vs typewriter)
-
-## Related
-
-- `/typewriter` - Alternative introduction approach using typewriter animation
-- See `ionoff/typewriter/README.md` for typewriter documentation
-

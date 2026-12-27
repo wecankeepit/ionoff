@@ -93,7 +93,7 @@ export const ConversationSearch: React.FC<ConversationSearchProps> = ({
   return (
     <div className="px-3 pt-2 pb-1">
       {/* Query box */}
-      <div className="relative">
+      <div className="relative" data-story="search">
         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
         <input
           type="text"
@@ -195,6 +195,7 @@ export const ConversationSearch: React.FC<ConversationSearchProps> = ({
               {pageHits.map((hit, i) => (
                 <button
                   key={hit.conversationId}
+                  data-ref={hit.conversationId}
                   onClick={() => onSelectConversation(hit.conversationId)}
                   className={`w-full text-left flex items-start gap-2 px-2 py-1 rounded-lg transition-colors ${
                     currentConversationId === hit.conversationId

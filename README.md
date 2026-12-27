@@ -11,7 +11,7 @@ workflow, and no guarantee of updates. If you want to run your own instance,
 follow the setup guide below.
 
 **Stack:** React 19, TypeScript, Firebase (Auth, Firestore, Cloud Functions,
-Hosting), Tailwind CSS, OpenRouter, Stripe.
+Hosting), Tailwind CSS, OpenRouter.
 
 ---
 
@@ -25,6 +25,7 @@ ionoff/                    # React 19 frontend (Create React App)
 │   ├── services/          # Business logic and API integration
 │   ├── firebase/          # Firebase client configuration
 │   ├── types/             # TypeScript type definitions
+│   ├── wikiware/          # The box in which visitors change and improve the site, and its story
 │   └── utils/             # Utility functions
 ├── public/                # Static assets
 └── tests/                 # Playwright end-to-end tests
@@ -32,10 +33,14 @@ ionoff/                    # React 19 frontend (Create React App)
 functions/                 # Firebase Cloud Functions (Node.js/TypeScript)
 ├── src/
 │   ├── index.ts           # Function exports and triggers
-│   ├── accounting/        # Stripe payments and cost tracking
-│   ├── coaching/          # AI coaching features
+│   ├── accounting/        # Whose AI account a call runs on, and what it cost
+│   ├── changeIonoff.ts    # The server side of the wikiware box, visits and sign-ins
+│   ├── freeCouncil.ts     # Chats on free models (copilotCouncil.ts, plansCouncil.ts: on a visitor's own plans)
 │   └── ...                # Grading algorithms, model health, prompt management
+├── wikiware/              # Shared by the wikiware sites: accounts, limits, web search, visits
+└── wikiware.settings.js   # What the shared files need to know about your site
 
+annotations.json           # The story of how ionoff came to be, shown on the site
 firebase.json              # Firebase project configuration
 firestore.rules            # Firestore security rules
 firestore.indexes.json     # Firestore composite indexes
@@ -51,7 +56,6 @@ storage.rules              # Cloud Storage security rules
 - **Firebase CLI**: `npm install -g firebase-tools`
 - A **Firebase project** (Blaze plan required for Cloud Functions)
 - An **OpenRouter** account and API key (for AI model access)
-- A **Stripe** account (for payment processing — optional if you remove payment features)
 
 ---
 
@@ -84,8 +88,6 @@ Edit `ionoff/.env.local` with your Firebase project values and API keys:
 - `REACT_APP_FIREBASE_STORAGE_BUCKET` — `your-project-id.firebasestorage.app`
 - `REACT_APP_FIREBASE_MESSAGING_SENDER_ID` — from Firebase Console
 - `REACT_APP_FIREBASE_APP_ID` — from Firebase Console
-- `REACT_APP_OPENROUTER_API_KEY` — from [OpenRouter](https://openrouter.ai/)
-- `REACT_APP_STRIPE_PUBLISHABLE_KEY` — from [Stripe Dashboard](https://dashboard.stripe.com/)
 
 **Cloud Functions** (`functions/.env` — create from the template):
 
@@ -94,6 +96,18 @@ cp functions/.env.example functions/.env
 ```
 
 Edit `functions/.env` with your API keys for server-side operations.
+Two more keys are Firebase secrets, for ranking the models each day:
+
+```bash
+firebase functions:secrets:set GOOGLE_API_KEY
+firebase functions:secrets:set ARTIFICIAL_ANALYSIS_API_KEY
+```
+
+**Your site** (`functions/wikiware.settings.js`): put in the address of your site.
+
+**Who pays for AI:** ionoff takes no money. A visitor chats on free models, or signs in to an
+OpenRouter account of their own. In this copy the box for changing the site needs such an
+account, unless you name a gateway to free models in `functions/wikiware.settings.js`.
 
 ### 3. Update Project References
 
@@ -159,9 +173,8 @@ firebase deploy --only hosting
 |---------|---------|-------------|
 | Firebase | Backend infrastructure | [Firebase Console](https://console.firebase.google.com/) |
 | OpenRouter | AI model access (GPT-4o, Claude, Gemini, etc.) | [openrouter.ai](https://openrouter.ai/) |
-| Stripe | Payment processing | [stripe.com](https://stripe.com/) |
-| Google Gemini | Direct Gemini API calls (optional) | [Google AI Studio](https://aistudio.google.com/) |
-| OpenAI | Direct OpenAI API calls (optional) | [platform.openai.com](https://platform.openai.com/) |
+| Artificial Analysis | Rankings of models | [artificialanalysis.ai](https://artificialanalysis.ai/) |
+| Google Gemini | Direct Gemini API calls and the daily lists | [Google AI Studio](https://aistudio.google.com/) |
 
 ---
 

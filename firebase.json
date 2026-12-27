@@ -32,7 +32,14 @@
     ],
     "rewrites": [
       {
-        "source": "!{test-payment.html}",
+        "source": "/or/**",
+        "function": {
+          "functionId": "changeIonoff",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "**",
         "destination": "/index.html"
       }
     ]

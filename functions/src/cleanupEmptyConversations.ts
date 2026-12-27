@@ -25,21 +25,28 @@ export const cleanupEmptyConversations = onSchedule(
       // Find conversations older than 5 minutes with no messages
       const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
 
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+
+      // Only by date, newest first: together with `active` the search would
+      // need an index that isn't there, and every run failed (until
+      // 26 December 2026)
       const conversationsSnapshot = await db
         .collection("conversations")
         .where("createdAt", "<", fiveMinutesAgo)
-        .where("active", "==", true)
-        .limit(100) // Process max 100 per run
+        .where("createdAt", ">", twoDaysAgo)
+        .orderBy("createdAt", "desc")
+        .limit(300)
         .get();
 
       logger.info(
-        `Found ${conversationsSnapshot.size} conversations older than 5 minutes`
+        `Found ${conversationsSnapshot.size} conversations between 5 minutes and 2 days old`
       );
 
       const emptyConversations: string[] = [];
 
       // Check each conversation for messages
       for (const doc of conversationsSnapshot.docs) {
+        if (doc.get("active") !== true) continue;
         const messagesSnapshot = await doc.ref
           .collection("messages")
           .limit(1)

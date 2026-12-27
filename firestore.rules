@@ -6,8 +6,11 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == userId;
       
       // Allow access to user's subcollections
-      match /{subcollection=**} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+      match /{subcollection}/{document=**} {
+        allow read: if request.auth != null && request.auth.uid == userId;
+        // What a balance has left and what it was used for: only the backend writes that
+        allow write: if request.auth != null && request.auth.uid == userId &&
+          !(subcollection in ['openRouter', 'accounting', 'contributions']);
       }
     }
     
@@ -22,9 +25,14 @@ service cloud.firestore {
         (resource.data.userId == request.auth.uid || 
          resource.data.published == true);
       
-      // Allow update/delete only if user created it or it's a batch test conversation
-      allow update, delete: if request.auth != null && 
-        (resource.data.userId == request.auth.uid || 
+      // Allow update/delete only if user created it or it's a batch test conversation.
+      // It can't be handed to someone else: its prompts run on its owner's account.
+      allow update: if request.auth != null &&
+        (resource.data.userId == request.auth.uid ||
+         resource.data.userId == "batch-test-system") &&
+        request.resource.data.userId == resource.data.userId;
+      allow delete: if request.auth != null &&
+        (resource.data.userId == request.auth.uid ||
          resource.data.userId == "batch-test-system");
       
       // Allow access to messages subcollection
@@ -95,19 +103,17 @@ service cloud.firestore {
       allow write: if false; // Only backend can write
     }
     
-    // Allow reading all other subcollections under system (for authenticated users).
-    // Exclude management-account OpenRouter snapshots (backend-only time series).
-    match /system/{document}/{subcollection=**} {
-      allow read: if request.auth != null &&
-        !(document == 'accounting' && subcollection.matches('^openRouterManagementSnapshots(/.*)?$'));
+    // Everything else under system is closed. It holds the keys, contributions, gifts and
+    // alerts of system/accounting and system/security, and what visitors typed on the old
+    // typewriter page. Only what the app reads is opened, one collection at a time: a
+    // wildcard here would open whatever the backend adds next.
+    match /system/allOpenRouterModels/models/{modelId} {
+      allow read: if request.auth != null;
       allow write: if false; // Only backend can write
     }
-    
-    // Allow authenticated users to write typewriter session data (onboarding analytics)
-    match /system/typewriterSessions/sessions/{sessionId} {
+    match /system/ionoffVersions/versions/{versionId} {
       allow read: if request.auth != null;
-      allow create: if request.auth != null; // Allow creating new sessions
-      allow update, delete: if false; // No editing/deleting sessions
+      allow write: if false; // Only backend can write
     }
     
     // Global model grades are readable by all authenticated users

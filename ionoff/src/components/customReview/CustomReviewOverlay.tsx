@@ -1,4 +1,5 @@
 import React, { useState, useCallback } from 'react';
+import { lendOwnAccount } from '../../wikiware/ionoffAccount';
 import { X, ArrowLeft, ArrowRight, Loader2, Check } from 'lucide-react';
 import { Button } from '../ui/button';
 import { httpsCallable } from 'firebase/functions';
@@ -83,6 +84,7 @@ export const CustomReviewOverlay: React.FC<CustomReviewOverlayProps> = ({
 
     try {
       const generateCustomRubric = httpsCallable(functions, 'generateCustomRubric');
+      await lendOwnAccount();
       const result = await generateCustomRubric({
         inputType,
         excellenceInput: inputType !== 'failure' ? excellenceInput : undefined,

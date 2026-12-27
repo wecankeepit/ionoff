@@ -776,7 +776,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
               </button>
 
               {/* Recent Title */}
-              <div className="flex-1 text-left text-sm font-semibold text-foreground">
+              <div data-story="conversations" className="flex-1 text-left text-sm font-semibold text-foreground">
                 my conversations
               </div>
 
@@ -788,7 +788,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600 flex-shrink-0
                     ${conversationLimit === null 
                       ? 'text-white border border-white/70' 
-                      : 'text-gray-400 border border-transparent'}`}
+                      : 'text-gray-300 border border-transparent'}`}
                   title={conversationLimit === 10 ? 'Show all conversations' : 'Show first 10 conversations'}
                 >
                   <div className="flex flex-col items-center leading-tight">
@@ -824,6 +824,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                   return (
                   <div
                     key={conversation.id}
+                    data-ref={conversation.id}
                     className={`group relative rounded-lg transition-colors ${
                       currentConversationId === conversation.id
                         ? 'bg-muted'
@@ -988,7 +989,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600 flex-shrink-0
                     ${publishedLimit === null 
                       ? 'text-white border border-white/70' 
-                      : 'text-gray-400 border border-transparent'}`}
+                      : 'text-gray-300 border border-transparent'}`}
                   title={publishedLimit === 10 ? 'Show all published' : 'Show first 10 published'}
                 >
                   <div className="flex flex-col items-center leading-tight">
@@ -1015,6 +1016,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                     return (
                       <div
                         key={conversation.id}
+                        data-ref={conversation.id}
                         className={`group relative rounded ${
                           currentConversationId === conversation.id
                             ? 'bg-primary/20'
@@ -1099,7 +1101,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                       transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600 flex-shrink-0
                       ${chipLimit === null 
                         ? 'text-white border border-white/70' 
-                        : 'text-gray-400 border border-transparent'}`}
+                        : 'text-gray-300 border border-transparent'}`}
                     title={chipLimit === 3 ? 'Show all leaderboard entries' : 'Show first 3 leaderboard entries'}
                   >
                     <div className="flex flex-col items-center leading-tight">

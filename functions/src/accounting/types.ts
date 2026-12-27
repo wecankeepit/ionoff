@@ -167,23 +167,6 @@ export interface UserContribution {
 }
 
 /**
- * Stripe webhook event data
- */
-export interface StripeWebhookEvent {
-  type: string;
-  data: {
-    object: {
-      id: string;
-      amount_total?: number;
-      client_reference_id?: string;
-      payment_intent?: string;
-      // Add more fields as needed
-      [key: string]: any;
-    };
-  };
-}
-
-/**
  * OpenRouter API response (for cost extraction)
  */
 export interface OpenRouterResponse {
@@ -197,16 +180,6 @@ export interface OpenRouterResponse {
   // OpenRouter may provide cost in different ways
   cost?: number; // If directly provided
   // Or extract from headers
-}
-
-/**
- * Stripe checkout session creation parameters
- */
-export interface CreateCheckoutSessionParams {
-  amount: number; // USD cents
-  userId: string;
-  successUrl?: string;
-  cancelUrl?: string;
 }
 
 /**

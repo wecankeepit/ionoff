@@ -1,3 +1,4 @@
+import { lendOwnAccount } from '../wikiware/ionoffAccount';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { User } from 'firebase/auth';
 import { ConversationService } from '../services/conversationService';
@@ -891,10 +892,20 @@ export const useConversation = (user: User | null) => {
     });
   }, [isModelResponse]);
   
+  // Graders can fail, so the full number of grades may never arrive. Once the backend says that no more
+  // will come (gradingDone), the last ones get a moment to be read, and then the prompt goes on without the rest.
+  const [settledPrompts, setSettledPrompts] = useState<string[]>([]);
+  const donePrompts = messages.filter(m => m.role === 'user' && m.gradingDone).map(m => m.id).join(',');
+  useEffect(() => {
+    if (!donePrompts) return;
+    const timer = setTimeout(() => setSettledPrompts(donePrompts.split(',')), 4000);
+    return () => clearTimeout(timer);
+  }, [donePrompts]);
+
   // 🎯 NEW: Track ALL pending user prompts that need synthesis
   // Returns array of user messages that have all grades but no synthesis yet
   const pendingPromptsForSynthesis = useMemo(() => {
-    if (!currentConversationId || !messages.length || !localGradeState) return [];
+    if (!currentConversationId || !messages.length) return [];
     
     const userMessages = messages.filter(m => m.role === 'user');
     const pendingPrompts: Message[] = [];
@@ -922,11 +933,11 @@ export const useConversation = (user: User | null) => {
       if (expectedGrades === 0) continue;
       
       // Count grades received for THIS prompt (by userPromptMessageId)
-      const gradesForPrompt = localGradeState.rawGrades.filter(g => 
+      const gradesForPrompt = (localGradeState?.rawGrades || []).filter(g => 
         !g.isSelfEval && g.userPromptMessageId === userMsg.id
       );
       
-      if (gradesForPrompt.length >= expectedGrades) {
+      if (gradesForPrompt.length >= expectedGrades || settledPrompts.includes(userMsg.id)) {
         console.log('🎯 Prompt ready for synthesis:', {
           userPromptId: userMsg.id,
           expectedGrades,
@@ -938,7 +949,7 @@ export const useConversation = (user: User | null) => {
     }
     
     return pendingPrompts;
-  }, [currentConversationId, messages, localGradeState, calculateExpectedGrades]);
+  }, [currentConversationId, messages, localGradeState, calculateExpectedGrades, settledPrompts]);
 
   // Legacy: Keep these for backward compatibility with other components
   const expectedPeerGrades = useMemo(() => {
@@ -990,10 +1001,10 @@ export const useConversation = (user: User | null) => {
           
           // Calculate rankings from local grade state for THIS prompt
           // Filter grades to only those for this specific prompt
-          const promptGrades = {
-            ...localGradeState!,
+          const promptGrades = localGradeState && {
+            ...localGradeState,
             conversationId: currentConversationId!, // Ensure required field
-            rawGrades: localGradeState!.rawGrades.filter(g => 
+            rawGrades: localGradeState.rawGrades.filter(g => 
               g.userPromptMessageId === promptMessage.id
             )
           };
@@ -1120,6 +1131,7 @@ export const useConversation = (user: User | null) => {
             ? rankedResponses
             : rankedResponses.filter(r => !r.isHumanResponse);
           
+          await lendOwnAccount();
           const result = await triggerSynthesisFn({
             conversationId: currentConversationId,
             userId: user!.uid,
@@ -1797,6 +1809,7 @@ export const useConversation = (user: User | null) => {
           plusHumanEnabled,
         });
         
+        await lendOwnAccount();
         await triggerSelfEvalFn({
           conversationId: currentConversationId,
           userId: user.uid,

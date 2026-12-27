@@ -25,7 +25,6 @@ export const AuthComplete: React.FC = () => {
   const [email, setEmail] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [giftRedeemed, setGiftRedeemed] = useState<{ amount: number } | null>(null);
 
   useEffect(() => {
     const handleSignIn = async () => {
@@ -62,21 +61,7 @@ export const AuthComplete: React.FC = () => {
             }
             clearAnonymousUidForLinking();
           }
-          
-          // Check and redeem any gift for this email
-          try {
-            const redeemGift = httpsCallable(functions, 'redeemGiftIfExists');
-            const giftResult = await redeemGift({});
-            const giftData = giftResult.data as { redeemed: boolean; amount?: number };
-            if (giftData.redeemed && giftData.amount) {
-              console.log('🎁 Gift redeemed:', giftData.amount);
-              setGiftRedeemed({ amount: giftData.amount });
-            }
-          } catch (giftError) {
-            // Log but don't fail sign-in if gift redemption fails
-            console.error('🎁 Gift redemption error (non-fatal):', giftError);
-          }
-          
+
           setAuthState('success');
           
           // Redirect to home after a brief delay
@@ -128,21 +113,7 @@ export const AuthComplete: React.FC = () => {
         }
         clearAnonymousUidForLinking();
       }
-      
-      // Check and redeem any gift for this email
-      try {
-        const redeemGift = httpsCallable(functions, 'redeemGiftIfExists');
-        const giftResult = await redeemGift({});
-        const giftData = giftResult.data as { redeemed: boolean; amount?: number };
-        if (giftData.redeemed && giftData.amount) {
-          console.log('🎁 Gift redeemed:', giftData.amount);
-          setGiftRedeemed({ amount: giftData.amount });
-        }
-      } catch (giftError) {
-        // Log but don't fail sign-in if gift redemption fails
-        console.error('🎁 Gift redemption error (non-fatal):', giftError);
-      }
-      
+
       setAuthState('success');
       
       // Redirect to home after a brief delay
@@ -232,16 +203,11 @@ export const AuthComplete: React.FC = () => {
           <div className="text-center">
             <CheckCircle className="w-12 h-12 mx-auto mb-4 text-green-400" />
             <h2 className="text-xl font-semibold text-gray-100 mb-2">
-              {giftRedeemed ? 'Welcome to ionoff!' : 'Welcome back!'}
+              Welcome back!
             </h2>
             {userEmail && (
               <p className="text-gray-400 text-sm mb-2">
-                Signed in as <span className="text-gray-200">{userEmail}</span>
-              </p>
-            )}
-            {giftRedeemed && (
-              <p className="text-green-400 text-sm mb-4">
-                🎁 Gift of ${giftRedeemed.amount.toFixed(2)} credited to your account!
+                Signed in as <span data-private="" className="text-gray-200">{userEmail}</span>
               </p>
             )}
             <p className="text-gray-500 text-sm">

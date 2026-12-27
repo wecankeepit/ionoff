@@ -1,0 +1,1483 @@
+[
+ {
+  "id": "a001",
+  "date": "2025-10-18",
+  "subject": "human",
+  "text": "The human has an idea for a site that takes a question, passes it on to several chatbots at once, and returns an answer that is more intelligent than that of the most intelligent single one. It rests on the wisdom of crowds. The answers are graded by the other chatbots, and the more judges take part, the closer the result should come to an ideal.",
+  "about": [
+   {
+    "project": true
+   }
+  ]
+ },
+ {
+  "id": "a002",
+  "date": "2025-10-23",
+  "subject": "human",
+  "text": "They begin with the simplest version. The page has a foldable bar for the history on the left and a large window for the conversation, and one single model answers. The first messages show up in the database but not on the screen, and then comes the moment when it works.",
+  "about": [
+   {
+    "part": "answers"
+   }
+  ]
+ },
+ {
+  "id": "a003",
+  "date": "2025-10-24",
+  "subject": "human",
+  "text": "Each day the site should find out by itself which models are the ten best from ten different makers. One service ranks them and another one provides them, but the names don’t match.",
+  "about": [
+   {
+    "part": "model-lists"
+   }
+  ]
+ },
+ {
+  "id": "a004",
+  "date": "2025-10-24",
+  "subject": "human",
+  "text": "A fixed rule can’t match the names, so a small model is asked to do it. The human proposes a simple procedure. One takes the best model, asks for its counterpart, strikes out everything else from the same maker, and goes on until there are ten.",
+  "about": [
+   {
+    "part": "model-lists"
+   }
+  ]
+ },
+ {
+  "id": "a005",
+  "date": "2025-10-24",
+  "subject": "human",
+  "text": "A slider from one to ten decides how many models answer.",
+  "about": [
+   {
+    "part": "number-slider"
+   }
+  ]
+ },
+ {
+  "id": "a006",
+  "date": "2025-10-24",
+  "subject": "human",
+  "text": "Above all, the models should search the web. The human asks them what has happened today, and some obviously don’t look. It takes days to find out how to ask for this in a way that works for all of them.",
+  "about": [
+   {
+    "part": "web-search"
+   }
+  ]
+ },
+ {
+  "id": "a007",
+  "date": "2025-10-24",
+  "subject": "human",
+  "text": "The labels and arrows on the slider are added and taken away again. In the end the number hangs above the round knob and moves along with it, which takes many attempts to get right.",
+  "about": [
+   {
+    "part": "number-slider"
+   },
+   {
+    "part": "thinking-slider"
+   }
+  ]
+ },
+ {
+  "id": "a008",
+  "date": "2025-10-24",
+  "subject": "human",
+  "text": "Some models only think at length if one asks them to. That gets a slider of its own, and if somebody chooses the lowest setting, then it has to stay low.",
+  "about": [
+   {
+    "part": "thinking-slider"
+   }
+  ]
+ },
+ {
+  "id": "a009",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "Now the heart of the method can be built, the mutual judgment. No model may ever grade itself, and none is given fewer than two answers at a time, so that there is always something to compare. The answers are shown without names and in random order.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a010",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "The first plan would lead to far too many repetitions and cost too much. So they work out how the last to arrive can grade all of the others at once.",
+  "about": [
+   {
+    "part": "grading"
+   },
+   {
+    "part": "cost"
+   }
+  ]
+ },
+ {
+  "id": "a011",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "They want to see everything while it happens, each request in its exact wording, each answer, each grade with its time, and what it has cost.",
+  "about": [
+   {
+    "part": "details"
+   }
+  ]
+ },
+ {
+  "id": "a012",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "Some models don’t manage to return their grades in a fixed form. It is more robust to let them write freely, and to have a small, fast model pick out the grades.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a013",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "The motto changes from hour to hour, until it says that the user wins when the AIs battle. Everything is written in small letters.",
+  "about": [
+   {
+    "part": "motto"
+   }
+  ]
+ },
+ {
+  "id": "a014",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "The last step is the synthesis. A model compares the best answers. What they have in common remains, what only one of them says is checked, and what is clearly true is added.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a015",
+  "date": "2025-10-26",
+  "subject": "human",
+  "text": "The standard is that of the witness stand, the truth and nothing but the truth. But some questions ask for beauty more than for truth, and so the instruction has to allow for both.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a016",
+  "date": "2025-10-27",
+  "subject": "human",
+  "text": "A small model gives each conversation its title, first from the question alone and then from what has been said.",
+  "about": [
+   {
+    "part": "conversation-list"
+   }
+  ]
+ },
+ {
+  "id": "a017",
+  "date": "2025-10-27",
+  "subject": "human",
+  "text": "With the second question, every model receives the first question and the final answer to it, but none of the single answers.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a018",
+  "date": "2025-10-27",
+  "subject": "human",
+  "text": "A third slider lets the user decide what matters most, whether that is intelligence, speed, cost or a balance.",
+  "about": [
+   {
+    "part": "priority-slider"
+   }
+  ]
+ },
+ {
+  "id": "a019",
+  "date": "2025-10-27",
+  "subject": "human",
+  "text": "Beneath the sliders stand the chosen models, and each can be switched off and on again with a click.",
+  "about": [
+   {
+    "part": "model-chips"
+   }
+  ]
+ },
+ {
+  "id": "a020",
+  "date": "2025-10-27",
+  "subject": "human",
+  "text": "Some of the models on the lists don’t work at all. Rather than keep a list of forbidden ones, the site tests each of them with the cheapest possible question before it is admitted. If it fails, the next one gets its chance.",
+  "about": [
+   {
+    "part": "model-lists"
+   }
+  ]
+ },
+ {
+  "id": "a021",
+  "date": "2025-10-28",
+  "subject": "human",
+  "text": "Each message gets a small window that can be opened to read exactly what was sent, and a switch between the raw and the formatted text.",
+  "about": [
+   {
+    "part": "details"
+   }
+  ]
+ },
+ {
+  "id": "a022",
+  "date": "2025-10-28",
+  "subject": "human",
+  "text": "The instructions are polished again and again. For a while they are packed into a strict format, since this is supposed to help the models. Then it all looks messy, and the human has it taken out again in favor of plain words.",
+  "about": [
+   {
+    "part": "final-answer"
+   },
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a023",
+  "date": "2025-10-29",
+  "subject": "human",
+  "text": "The choices are reduced to speed, balance and intelligence. Speed becomes the default, since it feels more natural to see something fast first and then to turn to slower and more intelligent answers.",
+  "about": [
+   {
+    "part": "priority-slider"
+   }
+  ]
+ },
+ {
+  "id": "a024",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "On a small screen, the top and the bottom of the page take up too much room while one is reading. The human asks for a shade that can be drawn up and down at either end, with a small arrow in a circle to move it.",
+  "about": [
+   {
+    "part": "windowshades"
+   }
+  ]
+ },
+ {
+  "id": "a025",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "While the answers are being written, the button for sending turns into one for stopping, which should also hold back whatever has not been sent yet, to save money.",
+  "about": [
+   {
+    "part": "stop-button"
+   }
+  ]
+ },
+ {
+  "id": "a026",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "A dark mode is added. Black is better than blue, and dark gray is better than black.",
+  "about": [
+   {
+    "part": "theme-button"
+   }
+  ]
+ },
+ {
+  "id": "a027",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "When one clicks on the name of a model, the name should take on its color, and this color should appear in the final answer wherever the two overlap. Then one can see who has contributed what.",
+  "about": [
+   {
+    "part": "highlighting"
+   }
+  ]
+ },
+ {
+  "id": "a028",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "The first attempts mark nothing, and then the wrong things. So single words are compared and the colors are mixed. A word that stands in three answers gets the color that three paints would give.",
+  "about": [
+   {
+    "part": "highlighting"
+   }
+  ]
+ },
+ {
+  "id": "a029",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "The name of the site is written in the same colors, yellow, green and pink. They are hard to read on almost any background. After many trials each syllable gets a block of its own, like a child’s building blocks, and only the letters are in color.",
+  "about": [
+   {
+    "part": "logo"
+   }
+  ]
+ },
+ {
+  "id": "a030",
+  "date": "2025-10-30",
+  "subject": "human",
+  "text": "With each new conversation another motto appears, chosen at random from a handful that the human has written.",
+  "about": [
+   {
+    "part": "motto"
+   }
+  ]
+ },
+ {
+  "id": "a031",
+  "date": "2025-10-31",
+  "subject": "human",
+  "text": "What is the most effective way of asking for the synthesis? The model is given the answers in the order of their rank, and is supposed to return a single one that stands on its own and is better than each of the candidates.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a032",
+  "date": "2025-10-31",
+  "subject": "human",
+  "text": "The instructions move into the database, so that one can switch between versions, and even have two run at the same time to compare them.",
+  "about": [
+   {
+    "part": "final-answer"
+   },
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a033",
+  "date": "2025-10-31",
+  "subject": "human",
+  "text": "Then the site should learn to judge itself. When the final answer is there, three intelligent models compare it with the best single one. A line at the side shows how often it has won.",
+  "about": [
+   {
+    "part": "self-evaluation"
+   }
+  ]
+ },
+ {
+  "id": "a034",
+  "date": "2025-10-31",
+  "subject": "human",
+  "text": "Each model shows how expensive it is, first with one to three dollar signs, and then more exactly.",
+  "about": [
+   {
+    "part": "cost"
+   }
+  ]
+ },
+ {
+  "id": "a035",
+  "date": "2025-10-31",
+  "subject": "human",
+  "text": "With a plus sign one can search for any model and add it to the row, and a cross removes it.",
+  "about": [
+   {
+    "part": "model-chips"
+   }
+  ]
+ },
+ {
+  "id": "a036",
+  "date": "2025-11-01",
+  "subject": "human",
+  "text": "How should many grades be turned into one? The human has come across a method of voting in which the median decides, and has it explained with examples.",
+  "about": [
+   {
+    "part": "ranking"
+   }
+  ]
+ },
+ {
+  "id": "a037",
+  "date": "2025-11-01",
+  "subject": "human",
+  "text": "At the side, the models are to be stacked by their grades, and on hovering over one of them the user should read in plain words how well it has been judged.",
+  "about": [
+   {
+    "part": "leaderboard"
+   }
+  ]
+ },
+ {
+  "id": "a038",
+  "date": "2025-11-01",
+  "subject": "human",
+  "text": "There are several levels at which one can judge. The grades for a single prompt are the raw data of everything. Above these stand the conversation, all conversations of one user, and those of all users, each with a stack of its own.",
+  "about": [
+   {
+    "part": "leaderboard"
+   }
+  ]
+ },
+ {
+  "id": "a039",
+  "date": "2025-11-01",
+  "subject": "human",
+  "text": "For a tie they had thought of a rule of their own. They construct two scenarios to compare it with the rule of the method’s inventors, which gives the right answer in both. So they give up their own.",
+  "about": [
+   {
+    "part": "ranking"
+   }
+  ]
+ },
+ {
+  "id": "a040",
+  "date": "2025-11-02",
+  "subject": "human",
+  "text": "Some models achieve their results only when they are told to think hard. To hide this would be unfair to the others, and so the name of the model says it.",
+  "about": [
+   {
+    "part": "thinking-slider"
+   },
+   {
+    "part": "model-chips"
+   }
+  ]
+ },
+ {
+  "id": "a041",
+  "date": "2025-11-02",
+  "subject": "human",
+  "text": "The cross removes the wrong model at first. No matter which is clicked, the last in the row vanishes. The human thinks through what a user can expect. The number is right, nothing appears that one has crossed out, and everything that one has added does.",
+  "about": [
+   {
+    "part": "model-chips"
+   }
+  ]
+ },
+ {
+  "id": "a042",
+  "date": "2025-11-02",
+  "subject": "human",
+  "text": "One must never take a median of medians. What counts is each single grade ever given. And a letter should never be turned into a number.",
+  "about": [
+   {
+    "part": "ranking"
+   }
+  ]
+ },
+ {
+  "id": "a043",
+  "date": "2025-11-02",
+  "subject": "human",
+  "text": "Free models become a choice of their own on the slider. They fail often. If one of them does, it is tried once more, and then the next on the list visibly takes its place.",
+  "about": [
+   {
+    "part": "model-lists"
+   }
+  ]
+ },
+ {
+  "id": "a044",
+  "date": "2025-11-04",
+  "subject": "human",
+  "text": "If the last step fails, the next-best model takes it over, and so on, until there is an answer.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a045",
+  "date": "2025-11-04",
+  "subject": "human",
+  "text": "For a first visit the human imagines a short film, in which a beginner plays a tune with one finger and then a master plays full chords. It should last only seconds, and nobody should ever have to see it twice.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a046",
+  "date": "2025-11-04",
+  "subject": "human",
+  "text": "This grows into a whole sequence, in which a lone chatbot in pale gray gives way to the name of the site in all its colors. Everything fades in and out, so that it feels like one story.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a047",
+  "date": "2025-11-04",
+  "subject": "human",
+  "text": "For testing there is a treasure, the questions that the human has put to one chatbot over two years, together with its answers. An old answer can enter the contest like any other and be graded along with the rest.",
+  "about": [
+   {
+    "part": "self-evaluation"
+   }
+  ]
+ },
+ {
+  "id": "a048",
+  "date": "2025-11-04",
+  "subject": "human",
+  "text": "Six pages are too many. In the new version the two films stand side by side, first the one that plays alone and then the one in which all play together.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a049",
+  "date": "2025-11-05",
+  "subject": "human",
+  "text": "The texts and films for such an introduction are kept in the database, so that new ideas don’t need new code.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a050",
+  "date": "2025-11-05",
+  "subject": "human",
+  "text": "The balance is defined anew. A model has a rank for intelligence, one for speed and one for its real price, and the lowest sum is the best.",
+  "about": [
+   {
+    "part": "model-lists"
+   }
+  ]
+ },
+ {
+  "id": "a051",
+  "date": "2025-11-06",
+  "subject": "human",
+  "text": "Only a few of the free models have ever been compared. The others are ordered by how popular they are and by how much they can take in at once.",
+  "about": [
+   {
+    "part": "model-lists"
+   }
+  ]
+ },
+ {
+  "id": "a052",
+  "date": "2025-11-06",
+  "subject": "human",
+  "text": "When only one model is chosen, the switches that make sense only for several disappear.",
+  "about": [
+   {
+    "part": "prompt-settings"
+   }
+  ]
+ },
+ {
+  "id": "a053",
+  "date": "2025-11-06",
+  "subject": "human",
+  "text": "It isn’t fair to compare the fastest models with the most intelligent ones in one list. So the stacks only show those that belong to the setting of the slider, and change along with it.",
+  "about": [
+   {
+    "part": "leaderboard"
+   },
+   {
+    "part": "priority-slider"
+   }
+  ]
+ },
+ {
+  "id": "a054",
+  "date": "2025-11-06",
+  "subject": "human",
+  "text": "The comparison between the site’s own answer and the best of the others gets a stack of its own. The best isn’t a certain model but whichever has won.",
+  "about": [
+   {
+    "part": "self-evaluation"
+   },
+   {
+    "part": "leaderboard"
+   }
+  ]
+ },
+ {
+  "id": "a055",
+  "date": "2025-11-07",
+  "subject": "human",
+  "text": "The two controls that fold away the top and the bottom move from the middle to the side. A single step should give the conversation the whole screen.",
+  "about": [
+   {
+    "part": "windowshades"
+   }
+  ]
+ },
+ {
+  "id": "a056",
+  "date": "2025-11-08",
+  "subject": "human",
+  "text": "As a kind of play, the human begins something new, a page that behaves like an old typewriter. Whenever somebody presses a key, a hammer rises, strikes where the cursor stands and makes the familiar sound, and only then does the letter appear.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a057",
+  "date": "2025-11-08",
+  "subject": "human",
+  "text": "The hammer has to move as in reality. They explain it with a hand that holds a baton, seen from above. Its length never changes, but it looks shorter as the tip comes toward the viewer.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a058",
+  "date": "2025-11-08",
+  "subject": "human",
+  "text": "More hammers join, and every key keeps its own. Nothing may be too perfect, so the letters stand a little unevenly, as on an old machine.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a059",
+  "date": "2025-11-09",
+  "subject": "human",
+  "text": "Meanwhile the runs keep stopping just before the end, and no repair lasts. This leads to a larger idea. Everything that has to do with grades should happen in the browser. The database would only get the raw grades, and the sums once per prompt.",
+  "about": [
+   {
+    "part": "grading"
+   },
+   {
+    "part": "architecture"
+   }
+  ]
+ },
+ {
+  "id": "a060",
+  "date": "2025-11-09",
+  "subject": "human",
+  "text": "The table of the grades shows who has graded whom, with those who give a grade along the top and those who receive it down the side. It matters to the human, because it shows at a glance whether everything is working.",
+  "about": [
+   {
+    "part": "grading-matrix"
+   }
+  ]
+ },
+ {
+  "id": "a061",
+  "date": "2025-11-09",
+  "subject": "human",
+  "text": "If a model fails to grade, the next one is asked, and never the same one twice.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a062",
+  "date": "2025-11-09",
+  "subject": "human",
+  "text": "The server should only pass things along. The order in which the answers go to the last step must run from the best to the worst, and the browser knows everything that is needed for this.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a063",
+  "date": "2025-11-10",
+  "subject": "human",
+  "text": "The typewriter becomes the entrance of the site. It greets visitors by the site’s name, and a small wave runs through the line. When they press return, the machine takes over the keyboard and introduces the site by itself.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a064",
+  "date": "2025-11-10",
+  "subject": "human",
+  "text": "On a phone almost everything fails at first. The text has to shrink with the window and break at the right places.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a065",
+  "date": "2025-11-11",
+  "subject": "human",
+  "text": "A small switch hides everything except the answers. A row of dots stands for them. The dots are gray at first and take on the colors of the models as the answers arrive, and a click on one leads to its answer.",
+  "about": [
+   {
+    "part": "clean-view"
+   },
+   {
+    "part": "progress-dots"
+   }
+  ]
+ },
+ {
+  "id": "a066",
+  "date": "2025-11-11",
+  "subject": "human",
+  "text": "A new feature brings in the person at the screen. They can give each answer stars, which count as much as the vote of any model. The result is then a synthesis of what people and machines contribute.",
+  "about": [
+   {
+    "part": "stars"
+   }
+  ]
+ },
+ {
+  "id": "a067",
+  "date": "2025-11-12",
+  "subject": "human",
+  "text": "The person can also write an answer of their own. If it wins, the rules would have a human combine all the answers, so in this one case the best of the models takes over.",
+  "about": [
+   {
+    "part": "stars"
+   },
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a068",
+  "date": "2025-11-12",
+  "subject": "human",
+  "text": "People often send something, stop at once and edit what they wrote. Nothing should be lost by this, and whoever is in a hurry should be able to leave a run and pick it up later.",
+  "about": [
+   {
+    "part": "stop-button"
+   }
+  ]
+ },
+ {
+  "id": "a069",
+  "date": "2025-11-12",
+  "subject": "human",
+  "text": "How can long conversations be kept short? They imagine that the latest exchange is passed on word for word, the one before as a summary, and all older ones in a sentence each.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a070",
+  "date": "2025-11-12",
+  "subject": "human",
+  "text": "The answers should stand out in high contrast and all other messages step back. The user’s own words appear as the reverse of the rest.",
+  "about": [
+   {
+    "part": "answers"
+   }
+  ]
+ },
+ {
+  "id": "a071",
+  "date": "2025-11-12",
+  "subject": "human",
+  "text": "Each prompt gets a mark of its own that leads back to it. When the final answer arrives, the other dots lose some of their color, as a quiet sign that it is ready.",
+  "about": [
+   {
+    "part": "progress-dots"
+   }
+  ]
+ },
+ {
+  "id": "a072",
+  "date": "2025-11-13",
+  "subject": "human",
+  "text": "The stars should behave as they do everywhere else. A click saves the grade, and a second click takes it back.",
+  "about": [
+   {
+    "part": "stars"
+   }
+  ]
+ },
+ {
+  "id": "a073",
+  "date": "2025-11-13",
+  "subject": "human",
+  "text": "What if two answers have exactly the same grades? Then the one that arrived earlier wins. This rule has to be the same everywhere.",
+  "about": [
+   {
+    "part": "ranking"
+   }
+  ]
+ },
+ {
+  "id": "a074",
+  "date": "2025-11-13",
+  "subject": "human",
+  "text": "The human wants to test many questions one after another without sitting at the screen, so that the results can be analyzed in bulk. The questions come from their own past.",
+  "about": [
+   {
+    "part": "batch-tests"
+   }
+  ]
+ },
+ {
+  "id": "a075",
+  "date": "2025-11-14",
+  "subject": "human",
+  "text": "Does the code have anything like a state machine? They ask for the general idea and its history, and what one would gain by building the site around its four stages of answering, grading, combining and evaluating.",
+  "about": [
+   {
+    "part": "architecture"
+   }
+  ]
+ },
+ {
+  "id": "a076",
+  "date": "2025-11-14",
+  "subject": "human",
+  "text": "To resume, they decide, should mean going back to the start of the stage that was interrupted, neither to the very beginning nor to the exact point.",
+  "about": [
+   {
+    "part": "stop-button"
+   }
+  ]
+ },
+ {
+  "id": "a077",
+  "date": "2025-11-15",
+  "subject": "human",
+  "text": "At least two answers must always be compared, for this is what makes a grade mean something. And if a model fails, another can take its place, which is the advantage of a system with many.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a078",
+  "date": "2025-11-15",
+  "subject": "human",
+  "text": "From the tests they want a table with one row for each conversation. How often does the site’s answer win? They ask for the lower bound of what can be claimed with confidence, and not just for the average.",
+  "about": [
+   {
+    "part": "self-evaluation"
+   },
+   {
+    "part": "batch-tests"
+   }
+  ]
+ },
+ {
+  "id": "a079",
+  "date": "2025-11-16",
+  "subject": "human",
+  "text": "They turn to the look of the page. The controls get one size and equal distances, dark becomes the default, and the button for sending sits on the corner of the box, as if the paper airplane were taking off.",
+  "about": [
+   {
+    "part": "prompt-box"
+   },
+   {
+    "part": "windowshades"
+   }
+  ]
+ },
+ {
+  "id": "a080",
+  "date": "2025-11-16",
+  "subject": "human",
+  "text": "Every model has two names, one for calling it and one under which it has been compared. The first is used for sending and receiving, and the second for everything that concerns grades.",
+  "about": [
+   {
+    "part": "model-chips"
+   }
+  ]
+ },
+ {
+  "id": "a081",
+  "date": "2025-11-18",
+  "subject": "human",
+  "text": "What has been judged under one setting must not be mixed with the others, since the same model under two settings isn’t the same thing. So each setting keeps its own grades.",
+  "about": [
+   {
+    "part": "leaderboard"
+   },
+   {
+    "part": "priority-slider"
+   }
+  ]
+ },
+ {
+  "id": "a082",
+  "date": "2025-11-18",
+  "subject": "human",
+  "text": "The history should be frozen as it was. Neither the colors nor the order of an old answer may ever change, even if the models have. So each chip gets an identity of its own at the moment when a prompt is sent.",
+  "about": [
+   {
+    "part": "progress-dots"
+   },
+   {
+    "part": "answers"
+   }
+  ]
+ },
+ {
+  "id": "a083",
+  "date": "2025-11-21",
+  "subject": "human",
+  "text": "Sometimes the same model grades the same answer twice. All these grades should be visible, but each judge may count only once.",
+  "about": [
+   {
+    "part": "grading-matrix"
+   }
+  ]
+ },
+ {
+  "id": "a084",
+  "date": "2025-11-22",
+  "subject": "human",
+  "text": "They think about what might come next. Any user could publish a conversation, so that others can read it.",
+  "about": [
+   {
+    "part": "published"
+   }
+  ]
+ },
+ {
+  "id": "a085",
+  "date": "2025-11-22",
+  "subject": "human",
+  "text": "The site costs money with each prompt. The human would like to show everybody what is left, and ask people to contribute what their own use costs, on their honor.",
+  "about": [
+   {
+    "part": "balance"
+   },
+   {
+    "part": "cost"
+   }
+  ]
+ },
+ {
+  "id": "a086",
+  "date": "2025-11-22",
+  "subject": "human",
+  "text": "What is the purpose of the quick mode? To be fast. So it needs to satisfy only a few conditions. Each model grades at least two others, and each is graded by at least two. Whoever prefers rigor can use the thorough mode, in which all of them wait for one another.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a087",
+  "date": "2025-11-22",
+  "subject": "human",
+  "text": "To send and to stop should become two separate things. As soon as the first answer has arrived, one can send the next question. Each prompt gets a small button of its own that stops it or leads back to it.",
+  "about": [
+   {
+    "part": "stop-button"
+   },
+   {
+    "part": "prompt-box"
+   }
+  ]
+ },
+ {
+  "id": "a088",
+  "date": "2025-11-22",
+  "subject": "human",
+  "text": "The view that hides the technical messages relies on certain words in them, which seems clumsy. Now the server marks the answers as such, and everything else is hidden.",
+  "about": [
+   {
+    "part": "clean-view"
+   }
+  ]
+ },
+ {
+  "id": "a089",
+  "date": "2025-11-24",
+  "subject": "human",
+  "text": "Published conversations get a list of their own, closed by default. Only the author can go on writing in one. For everybody else the button copies it, and they continue in private, as on a branch.",
+  "about": [
+   {
+    "part": "published"
+   }
+  ]
+ },
+ {
+  "id": "a090",
+  "date": "2025-11-27",
+  "subject": "human",
+  "text": "Should a new visit begin with a new conversation or with the last one? After weighing both, they decide that the page returns to where one was.",
+  "about": [
+   {
+    "part": "answers"
+   }
+  ]
+ },
+ {
+  "id": "a091",
+  "date": "2025-11-27",
+  "subject": "human",
+  "text": "With a second question the page should move to it by itself, and users shouldn’t have to go looking for what they have just asked.",
+  "about": [
+   {
+    "part": "progress-dots"
+   }
+  ]
+ },
+ {
+  "id": "a092",
+  "date": "2025-11-27",
+  "subject": "human",
+  "text": "Most of the controls that were made for development are hidden from the public.",
+  "about": [
+   {
+    "part": "details"
+   }
+  ]
+ },
+ {
+  "id": "a093",
+  "date": "2025-11-28",
+  "subject": "human",
+  "text": "The typewriter should appear only once, for people who are new, and never on a phone.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a094",
+  "date": "2025-12-24",
+  "subject": "human",
+  "text": "Now nobody should have to see an opening scene any more, and everyone goes directly to the conversation.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a095",
+  "date": "2025-12-27",
+  "subject": "human",
+  "text": "The human finds a flaw in the method. If nobody grades their own answer, then the answers aren’t all graded by the same judges, and a lenient judge helps everyone but itself. So from now on each model grades all of the answers, its own included.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a096",
+  "date": "2025-12-28",
+  "subject": "human",
+  "text": "Whoever doesn’t know how to begin gets help. One can page through a list of questions that break the ice, such as what one wishes to be asked more often.",
+  "about": [
+   {
+    "part": "prompt-box"
+   }
+  ]
+ },
+ {
+  "id": "a097",
+  "date": "2025-12-29",
+  "subject": "human",
+  "text": "The controls are folded away behind two buttons, one for the settings of the prompt and one for those of the peer review.",
+  "about": [
+   {
+    "part": "prompt-settings"
+   }
+  ]
+ },
+ {
+  "id": "a098",
+  "date": "2025-12-30",
+  "subject": "human",
+  "text": "Users should be able to say for themselves what the grades mean. They describe excellence and failure, a model writes the steps in between, and the answers are then judged by just that.",
+  "about": [
+   {
+    "part": "rubric"
+   }
+  ]
+ },
+ {
+  "id": "a099",
+  "date": "2025-12-31",
+  "subject": "human",
+  "text": "Small question marks appear beside the controls. Whoever presses one learns what the control is for. Once it has been used, the mark disappears.",
+  "about": [
+   {
+    "part": "question-marks"
+   }
+  ]
+ },
+ {
+  "id": "a100",
+  "date": "2026-01-01",
+  "subject": "human",
+  "text": "The most ambitious plan so far is a coach that looks over the user’s shoulder. With each prompt it gives one short hint on how to get more out of the conversation, and it can be turned off.",
+  "about": [
+   {
+    "part": "coach"
+   }
+  ]
+ },
+ {
+  "id": "a101",
+  "date": "2026-01-02",
+  "subject": "human",
+  "text": "One should be able to page back through all the earlier hints, so that nobody has to wait with nothing to read.",
+  "about": [
+   {
+    "part": "coach"
+   }
+  ]
+ },
+ {
+  "id": "a102",
+  "date": "2026-01-03",
+  "subject": "human",
+  "text": "With the most intelligent models one waits too long for the last step. Many of them have a leaner twin, which can take it over in the quick mode.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a103",
+  "date": "2026-01-03",
+  "subject": "human",
+  "text": "Whatever a model may do for its answer it must also be able to do for its judgment. Peer review requires this.",
+  "about": [
+   {
+    "part": "grading"
+   },
+   {
+    "part": "web-search"
+   }
+  ]
+ },
+ {
+  "id": "a104",
+  "date": "2026-01-04",
+  "subject": "human",
+  "text": "If a judge takes much longer to grade than it took to answer, the next best one is asked as well, and whichever comes first counts.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a105",
+  "date": "2026-01-04",
+  "subject": "human",
+  "text": "A technical message has slipped through to an ordinary user. It is safer to show a message only if it is known to be an answer than to hide whatever is known not to be one.",
+  "about": [
+   {
+    "part": "clean-view"
+   }
+  ]
+ },
+ {
+  "id": "a106",
+  "date": "2026-01-25",
+  "subject": "human",
+  "text": "The honor system doesn’t cover what the site costs, and so the human replaces it. Each user pays in advance for what their own use costs and nothing more, and can still look around without paying.",
+  "about": [
+   {
+    "part": "balance"
+   },
+   {
+    "part": "cost"
+   }
+  ]
+ },
+ {
+  "id": "a107",
+  "date": "2026-01-25",
+  "subject": "human",
+  "text": "They don’t want to make people invent yet another password. An address for messages is enough, and whatever somebody did before without an account should be joined to it and not be lost.",
+  "about": [
+   {
+    "part": "login"
+   }
+  ]
+ },
+ {
+  "id": "a108",
+  "date": "2026-01-25",
+  "subject": "human",
+  "text": "Every answer should show what it cost, to the cent. For the final answer this is harder, since the review before it has to be counted too.",
+  "about": [
+   {
+    "part": "cost"
+   }
+  ]
+ },
+ {
+  "id": "a109",
+  "date": "2026-01-26",
+  "subject": "human",
+  "text": "If somebody has to sign in before their question can be sent, it should go through afterwards by itself. To lose what one has written would make a bad first impression.",
+  "about": [
+   {
+    "part": "login"
+   },
+   {
+    "part": "prompt-box"
+   }
+  ]
+ },
+ {
+  "id": "a110",
+  "date": "2026-02-09",
+  "subject": "human",
+  "text": "The slider says when each list was last updated. A new stop shows the most intelligent models in the order of what one gets for the price.",
+  "about": [
+   {
+    "part": "priority-slider"
+   }
+  ]
+ },
+ {
+  "id": "a111",
+  "date": "2026-02-16",
+  "subject": "human",
+  "text": "A further idea is that the line between owner and user could be erased. People would own a part in proportion to their use, and would vote on the rules. The votes are counted by the same method that ranks the models’ answers.",
+  "about": [
+   {
+    "part": "voting"
+   },
+   {
+    "part": "cost"
+   }
+  ]
+ },
+ {
+  "id": "a112",
+  "date": "2026-03-16",
+  "subject": "human",
+  "text": "The final answer sometimes passes on web addresses that don’t work. The last step is more like editing than writing, so such mistakes should be easier to find there. The wording is made stricter, but not so strict that the model leaves all addresses out.",
+  "about": [
+   {
+    "part": "final-answer"
+   }
+  ]
+ },
+ {
+  "id": "a114",
+  "date": "2026-04-14",
+  "approximate": true,
+  "subject": "human",
+  "text": "One model returns a grade with a minus, which isn’t provided for. It is safe to read this as the plain letter and not to reject the whole judgment.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a115",
+  "date": "2026-05-13",
+  "subject": "human",
+  "text": "The balance that the site shows should always match the real one, so it is looked up again with each prompt, and every value is kept.",
+  "about": [
+   {
+    "part": "balance"
+   }
+  ]
+ },
+ {
+  "id": "a116",
+  "date": "2026-06-01",
+  "subject": "human",
+  "text": "Visitors without an account can choose three models at most. New registrations end, and those who have an account notice no change. A version for people who bring their own access is announced.",
+  "about": [
+   {
+    "part": "number-slider"
+   },
+   {
+    "part": "login"
+   }
+  ]
+ },
+ {
+  "id": "a117",
+  "date": "2026-09-08",
+  "subject": "human",
+  "text": "The human uses the site every day and would like to search their own history. They ask first that one can always go back, since they depend on it and it would be sad if anything broke.",
+  "about": [
+   {
+    "part": "history-search"
+   }
+  ]
+ },
+ {
+  "id": "a118",
+  "date": "2026-09-08",
+  "subject": "human",
+  "text": "The first results are the opposite of relevant, because the program has squeezed the question into a structure. A question should be left as it is, and a small model can judge what fits. The next attempt is much better, and soon also faster.",
+  "about": [
+   {
+    "part": "history-search"
+   }
+  ]
+ },
+ {
+  "id": "a119",
+  "date": "2026-09-14",
+  "subject": "human",
+  "text": "They notice that they had misread the inventors of the method. Of two grades in the middle, it is the lower one that counts. This is corrected everywhere.",
+  "about": [
+   {
+    "part": "ranking"
+   }
+  ]
+ },
+ {
+  "id": "a120",
+  "date": "2026-11-09",
+  "subject": "human",
+  "text": "A failed judge has held up a conversation. That the last step waits for all of them should stay as it is, because it makes such a failure visible.",
+  "about": [
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a121",
+  "date": "2026-12-17",
+  "subject": "human",
+  "text": "There is a new kind of model that doesn’t write but only decides. Could it take over the judging? Several of them would vote, so that a majority can form.",
+  "about": [
+   {
+    "part": "instant-judging"
+   }
+  ]
+ },
+ {
+  "id": "a122",
+  "date": "2026-12-17",
+  "subject": "human",
+  "text": "No name should be fixed in the code. For every number of answering models the site takes the same number of the best judges, at least three and at most five.",
+  "about": [
+   {
+    "part": "instant-judging"
+   }
+  ]
+ },
+ {
+  "id": "a123",
+  "date": "2026-12-17",
+  "subject": "human",
+  "text": "When everybody judges everything, it doesn’t matter that one judge is stricter than another, since the majority evens this out.",
+  "about": [
+   {
+    "part": "instant-judging"
+   },
+   {
+    "part": "grading"
+   }
+  ]
+ },
+ {
+  "id": "a124",
+  "date": "2026-12-25",
+  "subject": "human",
+  "text": "The human visits the site on their phone, sees at once what could be better, and leaves no word about it. Most visitors do the same. So a visit alone should count as a contribution, and show what they saw.",
+  "about": [
+   {
+    "part": "changes"
+   },
+   {
+    "part": "phone-layout"
+   }
+  ]
+ },
+ {
+  "id": "a125",
+  "date": "2026-12-25",
+  "subject": "human",
+  "text": "The page with the typewriter, which had lived on as a hidden surprise, is given up, with some regret.",
+  "about": [
+   {
+    "part": "opening-scene"
+   }
+  ]
+ },
+ {
+  "id": "a126",
+  "date": "2026-12-25",
+  "subject": "human",
+  "text": "A box is added in which visitors can say what they would like to change. The human wants no separate copy of the site for tests. It should go straight to the real one, and whatever they don’t like can be improved there.",
+  "about": [
+   {
+    "part": "changes"
+   }
+  ]
+ },
+ {
+  "id": "a127",
+  "date": "2026-12-25",
+  "subject": "human",
+  "text": "Under the surface the box should work in the same way as on three other sites that are being rebuilt at the same time.",
+  "about": [
+   {
+    "part": "changes"
+   }
+  ]
+ },
+ {
+  "id": "a128",
+  "date": "2026-12-26",
+  "subject": "human",
+  "text": "The site stops taking money. The human had only begun to do so because its use by others had become expensive. From now on, whoever wants to use it brings an AI that they already pay for, or takes a free one.",
+  "about": [
+   {
+    "part": "cost"
+   },
+   {
+    "part": "balance"
+   }
+  ]
+ },
+ {
+  "id": "a129",
+  "date": "2026-12-26",
+  "subject": "human",
+  "text": "The first step of this is to be built, tested and published, and tested repairs may follow without asking.",
+  "about": [
+   {
+    "part": "changes"
+   }
+  ]
+ }
+]

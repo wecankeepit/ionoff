@@ -428,7 +428,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               onClick={onHelpMeStart}
               className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded text-xs font-medium
                 bg-gray-600 hover:scale-105 transition-all duration-200 cursor-pointer
-                ${isShowingIcebreakers ? 'text-white border border-white/70 dark:border-white/70' : 'text-gray-400 border border-transparent'}`}
+                ${isShowingIcebreakers ? 'text-white border border-white/70 dark:border-white/70' : 'text-gray-300 border border-transparent'}`}
               title={isShowingIcebreakers ? "Switch back to welcome message" : "Get an icebreaker prompt to start a conversation"}
             >
               help me start
@@ -448,7 +448,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 if (markInteracted && hasHelp?.('new conversation')) markInteracted('new conversation');
               }}
               className="inline-flex items-center justify-center gap-1 px-2 h-7 rounded text-xs font-medium
-                bg-gray-600 hover:scale-105 transition-all duration-200 cursor-pointer text-gray-400"
+                bg-gray-600 hover:scale-105 transition-all duration-200 cursor-pointer text-gray-300"
               title="Start a new conversation"
             >
               <span className="text-sm">+</span>new conversation
@@ -465,10 +465,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           
           {/* Prompt Settings Button - always visible, toggles visibility of other controls */}
           <button
+            data-story="prompt"
             onClick={() => setToolsExpanded(!toolsExpanded)}
             className={`inline-flex items-center justify-center gap-1 px-2 h-7 rounded text-xs font-medium
               transition-all duration-200 cursor-pointer hover:scale-105 bg-gray-600
-              ${toolsExpanded ? 'text-white' : 'text-gray-400'}`}
+              ${toolsExpanded ? 'text-white' : 'text-gray-300'}`}
             title={toolsExpanded ? 'Hide prompt settings' : 'Show prompt settings'}
           >
             {/* Custom two-line vertical sliders icon */}
@@ -478,7 +479,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               <line x1="16" y1="4" x2="16" y2="20" />
               <circle cx="16" cy="15" r="2" fill="currentColor" />
             </svg>
-            <span className="flex flex-col leading-none text-[10px]">
+            <span className="flex flex-col leading-none text-[11px]">
               <span>prompt</span>
               <span>settings</span>
             </span>
@@ -525,6 +526,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             {/* Multi-line text input */}
             <textarea
               ref={textareaRef}
+              data-wikiware-prompt=""
               value={message}
               onChange={(e) => {
                 if (autoHumanPair) {

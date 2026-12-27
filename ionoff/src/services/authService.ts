@@ -15,7 +15,6 @@ import {
   signOut as firebaseSignOut,
   onAuthStateChanged,
   signInAnonymously as firebaseSignInAnonymously,
-  signInWithCustomToken,
   linkWithCredential,
   EmailAuthProvider,
   User,
@@ -36,10 +35,28 @@ export class AuthService {
     return onAuthStateChanged(auth, callback);
   }
 
-  static async signInAnonymously(): Promise<User> {
-    const auth = getAuth();
-    const result = await firebaseSignInAnonymously(auth);
-    return result.user;
+  private static signingIn: Promise<User> | null = null;
+  private static pause = 0;
+
+  /**
+   * One try at a time, however many parts of the page ask. They ask again as soon as a try has failed, so after a failure
+   * the next one waits first: 2 seconds, then twice as long each time, at most a minute.
+   */
+  static signInAnonymously(): Promise<User> {
+    AuthService.signingIn ||= (async () => {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, AuthService.pause));
+        const { user } = await firebaseSignInAnonymously(getAuth());
+        AuthService.pause = 0;
+        return user;
+      } catch (error) {
+        AuthService.pause = Math.min(60_000, AuthService.pause * 2 || 2_000);
+        throw error;
+      } finally {
+        AuthService.signingIn = null;
+      }
+    })();
+    return AuthService.signingIn;
   }
 
   static async signOut(): Promise<void> {
@@ -239,31 +256,19 @@ function getAuthErrorMessage(errorCode: string): string {
 }
 
 // ============================================
-// Stripe Payment Sign-In (Auto sign-in after payment)
+// A prompt that waits for a sign-in
 // ============================================
 
-// Key for storing pending prompt before Stripe redirect
 const PENDING_PROMPT_KEY = 'pendingPromptBeforePayment';
 
 /**
- * Sign in using a Firebase custom token
- * Used after Stripe payment to auto-sign in the user
- */
-export async function signInWithToken(customToken: string): Promise<User> {
-  const auth = getAuth();
-  const result = await signInWithCustomToken(auth, customToken);
-  console.log('✅ [Auth] Signed in with custom token:', result.user.email);
-  return result.user;
-}
-
-/**
- * Store the pending prompt before redirecting to Stripe
- * This allows us to automatically send it after payment completes
+ * Store the pending prompt before leaving for a sign-in
+ * This allows us to automatically send it afterwards
  */
 export function storePendingPrompt(prompt: string, plusHuman?: string): void {
   const data = { prompt, plusHuman, timestamp: Date.now() };
   window.localStorage.setItem(PENDING_PROMPT_KEY, JSON.stringify(data));
-  console.log('💾 [Auth] Stored pending prompt for after payment');
+  console.log('💾 [Auth] Stored pending prompt');
 }
 
 /**

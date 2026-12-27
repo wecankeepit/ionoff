@@ -34,11 +34,13 @@ import {
 } from '../../utils/wordHighlightBuilder';
 import { useWelcomes } from '../../hooks/useWelcomes';
 import { usePromptBoxInstructions } from '../../hooks/usePromptBoxInstructions';
+import { waitingFor } from '../../utils/waiting';
 import { MessageLogService } from '../../services/messageLogService';
 
 interface ChatWindowProps {
   messages: Message[];
   onSendMessage: (message: string, plusHumanContent?: string) => void;
+  returnedPrompt?: string; // A prompt that could not be sent, back in the prompt box
   disabled?: boolean;
   highlighting: ReturnType<typeof useHighlighting>;
   modelColorAssignments?: Map<string, string>; // Optional fixed color assignments
@@ -125,6 +127,7 @@ interface ChatWindowProps {
 export const ChatWindow: React.FC<ChatWindowProps> = ({
   messages, 
   onSendMessage, 
+  returnedPrompt,
   disabled = false, 
   highlighting,
   modelColorAssignments,
@@ -210,6 +213,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   
   // Track which messages should show raw markup (messageId -> boolean)
   const [showRawMarkup, setShowRawMarkup] = useState<Set<string>>(new Set());
+  const waiting = waitingFor(messages);
   // Track if user has typed in the input (to hide welcome suffix)
   const [hasInputText, setHasInputText] = useState(false);
   // Track which messages have been copied (messageId -> boolean)
@@ -706,7 +710,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       return (
         <div className="flex items-center gap-2 text-muted-foreground text-sm animate-pulse">
           <span className="inline-block w-4 h-4 border-2 border-muted-foreground border-t-transparent rounded-full animate-spin" />
-          <span>synthesizing response...</span>
+          <span>Combining the answers into one…</span>
         </div>
       );
     }
@@ -714,7 +718,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const cleanedContent = cleanMessageContent(message.content, message.modelUsed);
     const isUserMessage = message.role === 'user';
     // User prompt bubble has OPPOSITE contrast from theme to stand out
-    const userPromptBubbleClasses = 'inline-block max-w-[85%] px-3 py-2 rounded-2xl text-left bg-black text-white dark:bg-white dark:text-black ml-8';
+    const userPromptBubbleClasses = 'inline-block max-w-full lg:max-w-[85%] px-3 py-2 rounded-2xl text-left bg-black text-white dark:bg-white dark:text-black lg:ml-8';
     const isResponseMessage = isResponseMessageType(message);
     const messageTextClass = isResponseMessage ? 'text-foreground' : 'text-foreground/50'; // Responses get normal contrast, non-responses get lower contrast
     const baseContentClass = isUserMessage ? userPromptBubbleClasses : messageTextClass;
@@ -962,7 +966,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   };
 
   return (
-    <div ref={scrollContainerRef} className="flex-1 overflow-y-auto relative py-4" data-scroll-container="chat">
+    <div ref={scrollContainerRef} className={`flex-1 overflow-y-auto relative lg:py-4 ${isBottomSectionCollapsed ? 'pb-16' : ''}`} data-scroll-container="chat">
       {messages.length === 0 ? (
         <div className="flex flex-col items-center h-full text-center px-4 pt-[25vh]">
           <div className="mb-8 w-full max-w-3xl px-4">
@@ -984,6 +988,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               {/* Welcome/Icebreaker text with colorized ionoff using same AI-dependent logic as sidebar */}
               {/* Welcome/icebreaker message with colorized ionoff and newline support */}
               <div 
+                data-story={displayMode === 'icebreaker' ? undefined : 'motto'}
                 className="text-3xl font-semibold text-center [&_a]:underline [&_a]:text-blue-600 dark:[&_a]:text-blue-400 [&_a]:hover:text-blue-800 dark:[&_a]:hover:text-blue-300 [&_a]:transition-colors" 
                 style={{ fontFamily: "'Special Elite', serif" }}
               >
@@ -1073,6 +1078,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               <div className="w-full">
                 <ChatInput 
                   onSendMessage={onSendMessage}
+                  initialMessage={returnedPrompt}
                   disabled={disabled}
                   isInitialState={true}
                   placeholder={instructions.newConversation}
@@ -1194,7 +1200,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           <div
             key={messageKey}
             id={`message-${message.id}`}
-            className={`relative py-6 px-4 md:px-6 border-b border-border transition-all duration-300 ${
+            data-ref={conversationId ? `${conversationId}_${message.id}` : undefined}
+            className={`relative py-3 lg:py-6 px-4 md:px-6 border-b border-border transition-all duration-300 ${
               message.modelUsed === 'ionoff-error'
                 ? 'bg-red-50/50 dark:bg-red-950/20 border-l-4 border-l-red-500'
                 : message.isSynthesized && !message.synthesisVariant
@@ -1241,7 +1248,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   </CompactMessage>
                 ) : (
               /* Full format for user messages, synthesis, cost, and grade matrix */
-              <div className="flex gap-4 items-start w-full">
+              <div className="flex lg:gap-4 items-start w-full">
                     {/* Avatar - hidden for all messages */}
                     <div className="flex-shrink-0 w-0"></div>
 
@@ -1250,7 +1257,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                       {/* Header: Role and Model */}
                       {message.role !== 'user' && (
                       <div className="flex items-baseline gap-2 mb-2">
-                        <div className={`text-sm font-semibold ${
+                        <div data-story={message.isSynthesized ? 'final' : message.isPromptResponse ? 'answers' : undefined} className={`text-sm font-semibold ${
                           message.isHumanResponse ? '' :
                           message.modelUsed === 'ionoff-error' ? 'text-foreground/50' :
                           message.isCostSummary ? 'text-foreground/50' : 
@@ -1378,6 +1385,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                 }
                               }
                               
+                              // The message names who wrote it. That isn't always the best-graded AI: another one writes when it fails.
+                              if (message.modelUsed && !message.synthesizing) {
+                                const writer = chipAssignments?.find(c =>
+                                  c.openrouterId === message.actualModelId || c.displayedModelID === message.modelUsed
+                                );
+                                peerReviewChampion = {
+                                  modelId: message.actualModelId || message.modelUsed,
+                                  displayName: writer?.displayedModelID || message.modelUsed,
+                                  color: writer?.color || effectiveColors.get(message.actualModelId || message.modelUsed) || '#CCCCCC'
+                                };
+                              }
+                              
                               console.log('🎨 Synthesis logo colors:', {
                                 messageId: message.id.substring(0, 8),
                                 isFrozen: !!frozenColors,
@@ -1487,7 +1506,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                               
                               // Render prefix separately in gray, then ModelChip with color
                               // Display the modelUsed as-is (should be displayedModelID from backend)
-                              const prefix = prioritySetting ? `/ionoff/${prioritySetting}/` : '/ionoff/';
+                              // The setting this prompt was sent with, which the visitor may have changed since
+                              const sentWith = userMessage?.sendConfig?.prioritize || prioritySetting;
+                              const prefix = sentWith ? `/ionoff/${sentWith}/` : '/ionoff/';
                               return (
                                 <span className="inline-flex items-center gap-0">
                                   <span className="text-xs text-muted-foreground font-normal">
@@ -1741,6 +1762,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             );
           });
           })()}
+          {/* Seen while the AIs answer and grade. Once the combined answer has its place, that place says what it waits for */}
+          {waiting && (
+            <div role="status" className="flex items-center gap-2 px-4 md:px-6 py-4 text-sm text-muted-foreground">
+              <span className="inline-block w-4 h-4 border-2 border-muted-foreground border-t-transparent rounded-full animate-spin flex-shrink-0" />
+              <span>{waiting}…</span>
+            </div>
+          )}
         </div>
       )}
     </div>
