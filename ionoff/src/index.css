@@ -104,11 +104,11 @@
    with 100vh the controls at the bottom were cut off. Older browsers keep 100vh. */
 @layer utilities {
   .app-height {
-    height: calc(100vh - var(--wikiware-room, 0px));
+    height: calc(100vh - var(--wikiware-room, 0px) - var(--tab-room, 0px));
   }
   @supports (height: 100dvh) {
     .app-height {
-      height: calc(100dvh - var(--wikiware-room, 0px));
+      height: calc(100dvh - var(--wikiware-room, 0px) - var(--tab-room, 0px));
     }
   }
 }

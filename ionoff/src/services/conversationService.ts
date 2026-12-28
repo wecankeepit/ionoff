@@ -18,7 +18,7 @@ import {
 import { db } from '../firebase/config';
 import { Conversation, Message } from '../types';
 import { DefaultSettingsService } from './defaultSettingsService';
-import { carryToPlans } from '../wikiware/plansCouncil';
+import { carryPrompt } from '../wikiware/plansCouncil';
 
 export class ConversationService {
   private static conversationsCollection = 'conversations';
@@ -106,7 +106,7 @@ export class ConversationService {
         collection(db, this.conversationsCollection, conversationId, this.messagesCollection),
         messageData
       );
-      if (message.role === 'user') carryToPlans(conversationId, docRef.id);
+      if (message.role === 'user') carryPrompt(conversationId, docRef.id, message.sendConfig?.tab);
       return docRef.id;
     } catch (error) {
       console.error('Error adding message:', error);

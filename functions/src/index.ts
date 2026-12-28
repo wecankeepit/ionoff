@@ -18,6 +18,7 @@ export {
   updateDecisionRosterDaily,
   triggerUpdateDecisionRoster,
 } from "./decisionRoster";
+import {ownLists, refreshFromBloomwinnow} from "./sharedModelLists";
 import {jsonrepair} from "jsonrepair";
 import * as admin from "firebase-admin";
 import {initializeApp} from "firebase-admin/app";
@@ -66,6 +67,7 @@ import {
 } from "./accounting/payer";
 import {askCopilot, copilotFailure} from "./copilotCouncil";
 import {askPlans, plansFailure} from "./plansCouncil";
+import {askTab} from "./tabCouncil";
 import {withClock} from "./freeWeb";
 import {maintenanceCall, maintenanceRequest} from "./maintenance";
 import {
@@ -1295,10 +1297,11 @@ export const processUserMessage = onDocumentCreated(
         }
         const wanted = (selectedModels || []).map((m: any) => typeof m === "string" ? m : m.openrouterId);
         if (byCouncil) {
-          const outcome = await askCouncil({
+          const asked = {
             conversationId, promptId: messageId, userId: conversationUserId, message: messageData,
             history: toChatMessages(conversationHistory), wanted, reasoningEffort, countWords, cleanup: cleanupMarkdown,
-          });
+          };
+          const outcome = await askTab(asked, systemConfig) || await askCouncil(asked);
           if (outcome === "cancelled") await handleCancellation(db, conversationId, "response");
           return;
         }
@@ -10185,6 +10188,7 @@ export const matchNewAAModelsDaily = onSchedule(
     secrets: ["GOOGLE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY"],
   },
   async () => {
+    if (!await ownLists()) return;
     logger.info("Running scheduled AA-OpenRouter matching (incremental mode)");
     try {
       await populateAllMatchesLogic(false); // Incremental mode
@@ -11014,7 +11018,18 @@ export const updateTopModelsDaily = onSchedule(
     timeoutSeconds: 900,
   },
   async () => {
-    await updateTopModelsLogic();
+    // The four lists at once; the old way only after `modelLists` was set to "own" in system/config.
+    if (await ownLists()) {
+      await updateTopModelsLogic();
+      return;
+    }
+    const {top, balanced} = await refreshFromBloomwinnow();
+    await saveRankSnapshotsForList(getFirestore(), top.models, "top");
+    await saveRankSnapshotsForList(getFirestore(), balanced.models, "balanced");
+    const listed = new Set([...top.models, ...balanced.models].map((m) => m.openrouterId));
+    await Promise.all([...listed].map((id) => resetModelHealth(id)));
+    await cleanupOldFailures();
+    await cleanupOldRankSnapshots(getFirestore());
   }
 );
 
@@ -11405,6 +11420,7 @@ export const updateTopTwinsDaily = onSchedule(
     timeoutSeconds: 300,
   },
   async () => {
+    if (!await ownLists()) return;
     await updateTopTwinsLogic();
   }
 );
@@ -11800,6 +11816,7 @@ export const updateSpeedyModelsDaily = onSchedule(
     timeoutSeconds: 540,
   },
   async () => {
+    if (!await ownLists()) return;
     await updateSpeedyModelsLogic();
   }
 );
@@ -12267,6 +12284,7 @@ export const updateBalancedModelsDaily = onSchedule(
     timeoutSeconds: 540,
   },
   async () => {
+    if (!await ownLists()) return;
     await updateBalancedModelsLogic();
   }
 );

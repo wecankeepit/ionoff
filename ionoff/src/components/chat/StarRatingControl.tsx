@@ -85,6 +85,7 @@ export const StarRatingControl: React.FC<StarRatingControlProps> = ({
   return (
     <div 
       className="inline-flex items-center gap-0.5"
+      data-transcript-text={currentGrade ? `rated ${currentGrade}` : ''}
       onMouseLeave={() => setHoverStars(null)}
     >
       {[1, 2, 3, 4, 5].map((starNum) => {

@@ -8,6 +8,7 @@ import { functions } from '../firebase/config';
 import { chooseAccount, onAccountChange, onAccountProblem, own } from './ionoffAccount';
 import { mount, BoxAccount, Wish } from './box';
 import type { Picture } from './pictures';
+import { tab } from './tabCouncil';
 import { visitRecorder, visitWatch } from './visit';
 
 const VISITS = `https://us-central1-${process.env.REACT_APP_FIREBASE_PROJECT_ID}.cloudfunctions.net/changeIonoff`;
@@ -73,4 +74,5 @@ export function startWikiware(): void {
   });
   if (own.luggage && !own.luggage.chat) box.open(own.luggage.draft);
   void own.start();
+  tab.start();
 }

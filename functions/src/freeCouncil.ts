@@ -31,8 +31,7 @@ const PROMPT_CHARS = 390_000; // the gateway takes 400,000
 const LENGTH = "Make the answer no longer than the question needs, but keep the details someone needs to act on it.";
 // Measured in ten free chats on 26 December 2026: both think for 40 to 120 seconds before they grade, and 6 of their 16 grades never came
 const SLOW_GRADERS = ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "z-ai/glm-4.7-flash"];
-// First when the page's choice can't sit. Grades in 1 to 3 seconds; no failure in 22 calls at the gateway; grades in 18 and 32 seconds
-const QUICK_GRADERS = ["google/gemini-3.5-flash-lite", "upstage/solar-mini-4-5", "meta-llama/llama-4-scout"];
+const makerOf = (id: string): string => id.split("/")[0];
 const COLORS = ["#4f46e5", "#0d9488", "#b45309"];
 
 type Row = {[key: string]: any};
@@ -80,7 +79,8 @@ export function canGrade(m: Row): boolean {
 }
 
 /**
- * The models to seat: the ones the visitor's page asked for, as far as they are free today and up to it, then others.
+ * The models to seat: the ones the visitor's page asked for, as far as they are free today and up to it, then the gateway's best
+ * ones in its own order, which follows how good they are and how often they really answer. Different makers first: two sizes of one model agree too easily.
  * @param {string[]} wanted - OpenRouter ids
  * @param {Row[]} catalog - The gateway's list
  * @param {boolean} europe - Google's free models may not serve visitors there
@@ -88,11 +88,13 @@ export function canGrade(m: Row): boolean {
  */
 export function seatsFor(wanted: string[], catalog: Row[], europe: boolean): string[] {
   const usable = catalog
-    // The gateway's daily check doesn't reach every model. One found dead stays out
-    .map((m) => QUICK_GRADERS.includes(m.id) ? {...m, alive: m.alive ?? true} : m)
     .map((m) => europe ? {...m, sources: (m.sources || []).filter((s: Row) => s.host !== "aistudio.google.com")} : m)
     .filter(canGrade);
-  return free.choose(usable, [...new Set([...wanted, ...QUICK_GRADERS])]).slice(0, Math.min(FREE_MAX_AIS, wanted.length || FREE_MAX_AIS));
+  const most = Math.min(FREE_MAX_AIS, wanted.length || FREE_MAX_AIS);
+  const offered: string[] = free.choose(usable, wanted);
+  const seated = offered.filter((id) => wanted.includes(id));
+  for (const id of offered) if (!seated.some((s) => makerOf(s) === makerOf(id))) seated.push(id);
+  return [...new Set([...seated, ...offered])].slice(0, most);
 }
 
 /**

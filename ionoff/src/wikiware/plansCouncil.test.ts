@@ -7,6 +7,8 @@ jest.mock('firebase/functions', () => ({ httpsCallable: () => async (data: any) 
 jest.mock('../firebase/config', () => ({ functions: {} }));
 jest.mock('./ionoffAccount', () => ({ chatsOn: () => 'plans', own: { council: (prompt: string, how: any) => mockCouncil(prompt, how) } }));
 
+jest.mock('./tabCouncil', () => ({ tab: {} }));
+
 const posts: any[] = [];
 const plays = (say: (data: any) => any) => {
   posts.length = 0;
@@ -53,4 +55,10 @@ test('nothing is asked when the server needs nothing', async () => {
   mockCouncil = async () => { throw new Error('asked'); };
   await carry('c', 'p', Promise.resolve());
   expect(posts).toHaveLength(1);
+});
+
+test('free AI in this browser is carried the same way, with its ticket', async () => {
+  plays((data) => (data.said || data.alive ? {} : { ask: 'hi', ais: 3, ticket: 't' }));
+  await carry('c', 'p', Promise.resolve(), async (prompt, { ais, ticket }) => ({ text: `${prompt} ${ais} ${ticket}`, by: 'maker/a', council: council as any }));
+  expect(posts[posts.length - 1].said).toMatchObject({ stage: 'done', text: 'hi 3 t' });
 });

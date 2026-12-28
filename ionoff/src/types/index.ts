@@ -156,6 +156,7 @@ export interface Message {
     humanDatasetSessionTitle?: string; // Session title when prompt/response came from the human dataset
     activeRubricId?: string; // Custom review rubric ID if custom review is enabled
     region?: 'eea'; // The visitor's browser is in Europe, where some free AI may not be used
+    tab?: boolean; // The visitor's browser can run a harness, so free AIs may work there
     instantJudging?: boolean; // Level 0: a panel of decision models grades instead of the AIs (absent/false otherwise)
     selectedModels: Array<{
       openrouterId: string;

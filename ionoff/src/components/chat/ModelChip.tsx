@@ -254,6 +254,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({
     // Human chips don't flip
     return (
       <button
+        data-transcript="keep"
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         className={`
@@ -286,6 +287,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({
     const displayText = fullName === 'best' ? 'peer review winner' : fullName;
     return (
       <button
+        data-transcript="keep"
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         className={`
@@ -317,6 +319,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({
   if (isIonoffChip) {
     return (
       <button
+        data-transcript="keep"
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         className={`
@@ -441,6 +444,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({
           {prefixText}
         </span>
         <button
+          data-transcript="keep"
           onClick={handleClick}
           onDoubleClick={handleDoubleClick}
           className={`
@@ -475,6 +479,7 @@ export const ModelChip: React.FC<ModelChipProps> = ({
   return (
     <button
       ref={chipRef}
+      data-transcript="keep"
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       className={`

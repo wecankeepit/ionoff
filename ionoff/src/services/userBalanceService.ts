@@ -27,8 +27,8 @@ export interface UserBalanceResult {
   openRouterManagementUpdatedAt?: string | null;
 }
 
-/** Some free AI may not serve visitors in Europe. Only this much is sent, not the time zone itself. */
-export const inEurope = (): boolean => /^Europe\//.test(Intl.DateTimeFormat().resolvedOptions().timeZone);
+/** Some free AI may not serve visitors in Europe (the EEA with its islands, the UK, Switzerland). Only this much is sent, not the time zone itself. */
+export const inEurope = (): boolean => /^(Europe\/|Atlantic\/(Reykjavik|Canary|Madeira|Azores)|Arctic\/Longyearbyen|Asia\/(Nicosia|Famagusta)|Africa\/Ceuta|America\/(Cayenne|Martinique|Guadeloupe|Marigot)|Indian\/(Reunion|Mayotte))/.test(Intl.DateTimeFormat().resolvedOptions().timeZone);
 
 /** The same number is in functions/src/copilotCouncil.ts and, for subscriptions asked through onebrowser, in plansCouncil.ts. */
 export const COPILOT_MAX_AIS = 3;

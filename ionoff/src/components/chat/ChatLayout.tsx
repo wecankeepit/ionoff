@@ -16,9 +16,11 @@ import { ModelChip } from './ModelChip';
 import { GradeMatrixGenerator } from './GradeMatrixGenerator';
 import { ResponseDots } from './ResponseDots';
 import { PromptStatusButtons } from './PromptStatusButtons';
+import { TranscriptButton } from './TranscriptButton';
 import { AccountModal } from '../AccountModal';
 import { CoopitalVotingModal } from '../CoopitalVotingModal';
 import { chooseAccount, lendOwnAccount, onAccountChange, own } from '../../wikiware/ionoffAccount';
+import { tab } from '../../wikiware/tabCouncil';
 import { doc, updateDoc, setDoc, onSnapshot, getDoc, collection, getDocs, query, where, orderBy, limit, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../firebase/config';
 import { ConversationService } from '../../services/conversationService';
@@ -1751,6 +1753,7 @@ export const ChatLayout: React.FC = () => {
         selectedModels: modelDetails,
         ...(activeRubricId && { activeRubricId }), // Custom review rubric if enabled
         ...(inEurope() && { region: 'eea' }),
+        ...(pays === 'free' && tab.ready && { tab: true }), // free AIs can work in this browser
         utcOffset: -new Date().getTimezoneOffset(), // the AIs are told the day and time where the visitor is
         ...(sendAsInstantJudging && { instantJudging: true }), // Level 0: decision-model panel grades
       };
@@ -3713,6 +3716,14 @@ ${modelList}`;
                         ) : ACCOUNT_LABELS[pays || 'free']}
                       </span>
                     </button>
+
+                    <TranscriptButton
+                      getMessages={() => scrollContainerRef.current}
+                      title={
+                        [...conversations, ...publishedConversations].find(c => c.id === currentConversationId)?.title
+                        || 'ionoff conversation'
+                      }
+                    />
 
                     {/* Help questionmark for prompts box row */}
                     {shouldShowHelp('_prompts_box row', hasHelp('_prompts_box row')) && (

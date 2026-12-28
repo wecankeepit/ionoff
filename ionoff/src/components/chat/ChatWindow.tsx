@@ -718,7 +718,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const cleanedContent = cleanMessageContent(message.content, message.modelUsed);
     const isUserMessage = message.role === 'user';
     // User prompt bubble has OPPOSITE contrast from theme to stand out
-    const userPromptBubbleClasses = 'inline-block max-w-full lg:max-w-[85%] px-3 py-2 rounded-2xl text-left bg-black text-white dark:bg-white dark:text-black lg:ml-8';
+    const userPromptBubbleClasses = 'user-prompt inline-block max-w-full lg:max-w-[85%] px-3 py-2 rounded-2xl text-left bg-black text-white dark:bg-white dark:text-black lg:ml-8';
     const isResponseMessage = isResponseMessageType(message);
     const messageTextClass = isResponseMessage ? 'text-foreground' : 'text-foreground/50'; // Responses get normal contrast, non-responses get lower contrast
     const baseContentClass = isUserMessage ? userPromptBubbleClasses : messageTextClass;
@@ -1217,6 +1217,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 {canCollapse && (
                   <button
                     onClick={() => toggleResponseCollapse(message.id)}
+                    data-transcript-text={isCollapsed ? 'collapsed' : ''}
                     className="absolute top-2 right-4 p-2 rounded hover:bg-muted/50 transition-colors text-muted-foreground hover:text-foreground z-10"
                     title={isCollapsed ? "Expand response" : "Collapse response"}
                   >
