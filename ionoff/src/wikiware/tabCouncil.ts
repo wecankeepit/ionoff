@@ -38,7 +38,7 @@ const tell = (message: object) => frame?.contentWindow?.postMessage(message, HOM
 function heard(e: MessageEvent): void {
   const m = e.data;
   if (e.origin !== HOME || !frame || e.source !== frame.contentWindow || !m || typeof m !== 'object') return;
-  if (m.type === 'bw-ready') can = m.can === true;
+  if (m.type === 'bw-ready') can = Array.isArray(m.jobs) ? m.jobs.includes('council') : m.can === true;
   const mine = running.get(m.id);
   if (!mine) return;
   if (m.type === 'bw-progress' && m.council) mine.heard(m.council);

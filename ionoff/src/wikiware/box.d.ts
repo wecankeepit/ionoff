@@ -30,5 +30,5 @@ export interface Options<Own = unknown, A extends Answer = Answer> {
   account?: BoxAccount | null;
   onEvent?: (kind: string, detail?: object) => void;
 }
-export interface Box { open(text?: string): void; close(focus?: boolean): void; tell(text: string): void; host: HTMLElement; answers: HTMLElement; place(): void }
+export interface Box { open(text?: string): void; close(focus?: boolean): void; tell(text: string): void; host: HTMLElement; answers: HTMLElement; /** An empty place under the box, for what a site shows there while it works. */ under: HTMLElement; place(): void }
 export function mount<Own = unknown, A extends Answer = Answer>(options: Options<Own, A>): Box;

@@ -240,27 +240,84 @@ function narrow(css, el) {
   walk(sheet.cssRules);
   return [...sheet.cssRules].map((rule) => rule.cssText).join('\n');
 }
-/** What the page looks like, as one text: the same before and after a change that can't be seen. */
-function looks(host = null) {
+/** The one part whose words, all of them, are in what was asked ("make Open source snapshot larger"), or null when none is, or several are. What is in `closed` repeats others and doesn't count. */
+function meant(asked, host = null, closed = '') {
+  const plain = (t) => ` ${t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `, wish = plain(asked);
+  const quoted = [...asked.matchAll(/["\u201c\u2018']([^"\u201d\u2019']{2,80})["\u201d\u2019']/g)].map((m) => plain(m[1]));
+  const named = new Map();
+  for (const el of wordsOf(host).keys()) {
+    if (closed && el.closest(closed)) continue;
+    const words = plain(el.textContent);
+    if (words.length < 5 || words.length > 90 || !(quoted.includes(words) || (/\S \S/.test(words) && wish.includes(words)))) continue;
+    named.set(words, [...(named.get(words) || []), el]);
+  }
+  const [first, second] = [...named].sort(([x], [y]) => y.length - x.length);
+  return first && first[1].length === 1 && (!second || first[0].includes(second[0])) ? first[1][0] : null;
+}
+/** Other parts with words of their own that this CSS names besides `el`, what is around it, what is in it, and what is in `closed`. */
+function besides(css, el, host = null, closed = '') {
+  const sheet = new CSSStyleSheet(), seen = [...wordsOf(host).keys()].filter((e) => !closed || !e.closest(closed)), found = new Set();
+  sheet.replaceSync(css);
+  const walk = (rules) => { for (const rule of rules) {
+    if (!rule.selectorText) { if (rule.cssRules) walk(rule.cssRules); continue; }
+    for (const [s] of selectors(rule.selectorText) || []) for (const e of seen) if (e.matches(s || '*') && !e.contains(el) && !el.contains(e)) found.add(e);
+  } };
+  walk(sheet.cssRules);
+  return [...found];
+}
+/** What each part of the page looks like: { box, face } as text. */
+function faces(host = null) {
   const props = ['color', 'backgroundColor', 'backgroundImage', 'borderColor', 'borderWidth', 'borderStyle', 'borderRadius', 'boxShadow', 'textShadow', 'outline', 'opacity', 'transform', 'filter', 'fontSize', 'fontFamily', 'fontWeight',
     'fontStyle', 'textDecoration', 'textTransform', 'letterSpacing', 'textAlign', 'visibility', 'fill', 'stroke', 'content'];
-  const of = (el, pseudo) => { const s = getComputedStyle(el, pseudo); return props.map((p) => s[p]).join(); };
+  // A color that nothing is drawn in can't be seen: of a part with no letters of its own (they may lie in parts with colors of their own), of no border, of a pseudo-element that isn't there.
+  const drawn = (el, s) => ({ color: /^(input|textarea|select|button|li|summary)$/.test(el.localName) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim()),
+    borderColor: parseFloat(s.borderTopWidth) + parseFloat(s.borderRightWidth) + parseFloat(s.borderBottomWidth) + parseFloat(s.borderLeftWidth) > 0, outline: s.outlineStyle !== 'none',
+    textDecoration: s.textDecorationLine !== 'none', fill: el.namespaceURI !== 'http://www.w3.org/1999/xhtml', stroke: el.namespaceURI !== 'http://www.w3.org/1999/xhtml' });
+  const of = (el, pseudo) => {
+    const s = getComputedStyle(el, pseudo);
+    if (pseudo && /^(none|normal)$/.test(s.content)) return '';
+    const shown = pseudo ? {} : drawn(el, s);
+    return props.map((p) => (shown[p] === false ? '' : s[p])).join();
+  };
   const seen = [...document.body.querySelectorAll('*')].filter((el) => !(host && host.contains(el)) && el.localName !== 'wikiware-answers' && el.getClientRects().length).slice(0, 1500);
-  return [document.documentElement, document.body, ...seen].map((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) + of(el) + of(el, '::before') + of(el, '::after'); }).join('\n');
+  return new Map([document.documentElement, document.body, ...seen].map((el) => { const r = el.getBoundingClientRect(); return [el, { box: [r.x, r.y, r.width, r.height].map(Math.round).join(), face: of(el) + of(el, '::before') + of(el, '::after') }]; }));
+}
+/** What the page looks like, as one text: the same before and after a change that can't be seen. */
+const looks = (host = null) => [...faces(host).values()].map(({ box, face }) => box + face).join('\n');
+/** The parts a change gave another look, in the order of the page, or, when it only made room or took some, those of another size. */
+function changedIn(before, after) {
+  const other = (differs) => [...after].filter(([el, now]) => { const was = before.get(el); return !was || differs(was, now); }).map(([el]) => el);
+  const size = (box) => box.split(',').slice(2).join();
+  const seen = other((was, now) => was.face !== now.face);
+  return seen.length ? seen : other((was, now) => size(was.box) !== size(now.box));
 }
 const FAINT = 3;
-/** Rules that give letters a readable ink again where a change put a ground behind them that they can't be read on. `before` is wordsOf
- *  without the change; what was faint then is the page's own business. '' when nothing is wrong. */
-function inksFor(before, host = null) {
+/** The same color, only so much darker or lighter that it can be read on these colors, or null when it is a gray, or none can. */
+function shaded(ink, colors) {
+  if (!ink || Math.max(...ink.slice(0, 3)) - Math.min(...ink.slice(0, 3)) < 40) return null;
+  const ends = [[0, 0, 0], [255, 255, 255]].sort((a, b) => apart(b, colors) - apart(a, colors));
+  for (let part = 0.05; part < 0.8; part += 0.05) for (const end of ends) {
+    const now = ink.slice(0, 3).map((c, i) => Math.round(c + (end[i] - c) * part));
+    if (apart(now, colors) >= FAINT + 0.2) return now;
+  }
+  return null;
+}
+/** What color the letters of each of these parts have. */
+const lettersOf = (parts) => new Map([...parts].map((el) => [el, getComputedStyle(el).color]));
+/** Rules that make letters readable again that a change made hard to read. `before` is wordsOf without the change; what was faint then is
+ *  the page's own business. `letters` is lettersOf without it: letters that got a color of their own from the change keep it, in a shade
+ *  that can be read, and those that got another ground behind them turn dark or white. '' when nothing is wrong. */
+function inksFor(before, host = null, letters = new Map()) {
   const name = (el) => `${el.tagName.toLowerCase()}${[...el.classList].slice(0, 4).map((c) => `.${CSS.escape(c)}`).join('')}`;
   const rules = new Set();
   for (const [el, now] of wordsOf(host)) {
     if (now >= FAINT || !(before.get(el) >= FAINT)) continue;
     const { from, colors } = groundOf(el);
-    const dark = apart([17, 17, 17], colors) >= apart([255, 255, 255], colors), ink = dark ? [17, 17, 17] : [255, 255, 255];
+    const dark = apart([17, 17, 17], colors) >= apart([255, 255, 255], colors), was = letters.get(el), color = getComputedStyle(el).color;
+    const wished = was && was !== color ? shaded(inkOf(color), colors) : null, ink = wished || (dark ? [17, 17, 17] : [255, 255, 255]);
     const all = `${from && from !== el && from !== document.body && from !== document.documentElement ? `${name(from)} ` : ''}${name(el)}`;
     const spoils = [...document.querySelectorAll(all)].some((other) => other !== el && apart(ink, groundOf(other).colors) < FAINT);
-    rules.add(`${spoils ? place(el) : all}{color:${dark ? '#111' : '#fff'}}`);
+    rules.add(`${spoils ? place(el) : all}{color:${wished ? `rgb(${wished})` : dark ? '#111' : '#fff'}}`);
     if (rules.size >= 40) break;
   }
   return [...rules].join('\n');
@@ -317,4 +374,4 @@ function lost(before, after, { firm = false, scroll = false } = {}) {
   });
 }
 
-export { CONTROLS, safeRules, lineOf, outline, measure, lost, inkOf, wordsOf, inksFor, reaches, narrow, looks, groundOf };
+export { CONTROLS, safeRules, lineOf, outline, measure, lost, inkOf, wordsOf, lettersOf, inksFor, reaches, narrow, looks, meant, besides, faces, changedIn, groundOf };

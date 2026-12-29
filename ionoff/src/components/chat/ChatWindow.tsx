@@ -987,7 +987,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               
               {/* Welcome/Icebreaker text with colorized ionoff using same AI-dependent logic as sidebar */}
               {/* Welcome/icebreaker message with colorized ionoff and newline support */}
-              <div 
+              <h1
                 data-story={displayMode === 'icebreaker' ? undefined : 'motto'}
                 className="text-3xl font-semibold text-center [&_a]:underline [&_a]:text-blue-600 dark:[&_a]:text-blue-400 [&_a]:hover:text-blue-800 dark:[&_a]:hover:text-blue-300 [&_a]:transition-colors" 
                 style={{ fontFamily: "'Special Elite', serif" }}
@@ -1017,14 +1017,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     
                     if (ionoffIndex === -1) {
                       // No "ionoff" in this line, render as-is
-                      return <span key={lineIndex}>{line}{dismissButton}</span>;
+                      return <React.Fragment key={lineIndex}>{line}{dismissButton}</React.Fragment>;
                     }
                     
                     const beforeIonoff = line.slice(0, ionoffIndex);
                     const afterIonoff = line.slice(ionoffIndex + 6); // 6 = 'ionoff'.length
                     
                     return (
-                      <span key={lineIndex}>
+                      // The sentence stands in the heading itself, so that a visitor's wish about the heading reaches it.
+                      <React.Fragment key={lineIndex}>
                         {beforeIonoff}
                         {tagColors.length > 0 ? (
                           <MultiColorIonoff colors={tagColors} size="large" />
@@ -1037,7 +1038,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           </span>
                         )}
                         {afterIonoff}{dismissButton}
-                      </span>
+                      </React.Fragment>
                     );
                   };
                   
@@ -1048,16 +1049,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   
                   // Multiple lines - render each on its own centered line
                   return (
-                    <div className="flex flex-col items-center gap-1">
+                    <span className="flex flex-col items-center gap-1">
                       {lines.map((line, index) => (
-                        <div key={index}>
+                        <span key={index}>
                           {renderLineWithIonoff(line.trim(), index, index === lines.length - 1)}
-                        </div>
+                        </span>
                       ))}
-                    </div>
+                    </span>
                   );
                 })()}
-              </div>
+              </h1>
               
               {/* Right navigation caret - show based on canGoNext (icebreakers don't wrap, welcomes/taglines do) */}
               {canGoNext ? (
@@ -1072,6 +1073,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <div className="w-8" /> /* Spacer to maintain layout */
               )}
             </div>
+            {displayMode !== 'icebreaker' && (
+              <p className="mx-auto -mt-2 mb-6 max-w-md text-sm text-muted-foreground">
+                Ask one question. Several AIs answer and grade each other, and the best one writes the final answer.
+              </p>
+            )}
             
             {/* Chat input - hidden when bottom section is collapsed */}
             {!isBottomSectionCollapsed && (
@@ -1211,7 +1217,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   : ''
             } ${
               highlightedMessageId === message.id ? 'ring-4 ring-primary/50 bg-primary/10' : ''
-            }`}
+            } ${isCollapsed ? 'cursor-pointer' : ''}`}
+            onClick={isCollapsed ? (e) => {
+              // A folded answer opens wherever it is pressed, except on what does something of its own
+              if ((e.target as Element).closest('button, a, input, label, summary, [role="button"], [role="tooltip"], [role="dialog"]')) return;
+              if (window.getSelection()?.toString()) return;
+              toggleResponseCollapse(message.id);
+            } : undefined}
           >
                 {/* Collapse/Expand button for AI responses */}
                 {canCollapse && (
@@ -1418,7 +1430,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                         modelId={peerReviewChampion.displayName}
                                         isActive={false}
                                         backgroundColor={peerReviewChampion.color}
-                                        onClick={() => {}}
+                                        onClick={() => { if (isCollapsed) toggleResponseCollapse(message.id); }}
                                         showModelNames={showModelNames}
                                         onDoubleClick={onToggleModelNames}
                                       />
@@ -1519,7 +1531,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                                     modelId={message.modelUsed!}
                                     isActive={false} // TODO: Implement chip-ID based highlighting
                                     backgroundColor={assignedColor}
-                                    onClick={() => {}} // TODO: Implement chip-ID based highlighting
+                                    onClick={() => { if (isCollapsed) toggleResponseCollapse(message.id); }}
                                     showModelNames={showModelNames}
                                     showFullId={showModelNames}
                                     onDoubleClick={onToggleModelNames}
@@ -1568,8 +1580,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           {renderFullMessageContent(message, showRawMarkup.has(message.id))}
 
                       {/* Timestamp with Copy, Log, Markup Toggle, Edit, Star Rating, Resume Button, and Synthesis Checkbox */}
-            <div className="flex items-center gap-4 text-xs text-muted-foreground mb-3 clear-both">
-                        <span>{formatTimestamp(message.timestamp)}</span>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground mb-3 clear-both">
+                        <span className="whitespace-nowrap">{formatTimestamp(message.timestamp)}</span>
                         <button
                           onClick={() => handleCopyMessage(message.id, message.content)}
                           className="flex items-center cursor-pointer hover:opacity-80 transition-opacity"

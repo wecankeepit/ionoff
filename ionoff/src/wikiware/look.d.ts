@@ -8,8 +8,14 @@ export function measure(elements: Iterable<Element>, host?: Element | null): Mea
 export function lost(before: Measures, after: Measures, options?: { firm?: boolean; scroll?: boolean }): boolean;
 export function narrow(css: string, el: Element): string;
 export function looks(host?: Element | null): string;
+export function meant(asked: string, host?: Element | null, closed?: string): Element | null;
+export function besides(css: string, el: Element, host?: Element | null, closed?: string): Element[];
+export type Faces = Map<Element, { box: string; face: string }>;
+export function faces(host?: Element | null): Faces;
+export function changedIn(before: Faces, after: Faces): Element[];
 export function groundOf(el: Element): { from: Element | null; colors: number[][] };
 export function reaches(css: string, el: Element): boolean;
 export function wordsOf(host?: Element | null): Map<Element, number>;
-export function inksFor(before: Map<Element, number>, host?: Element | null): string;
+export function lettersOf(parts: Iterable<Element>): Map<Element, string>;
+export function inksFor(before: Map<Element, number>, host?: Element | null, letters?: Map<Element, string>): string;
 export function inkOf(color: string): number[] | null;

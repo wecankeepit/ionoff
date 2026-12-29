@@ -37,7 +37,7 @@ const COLORS = ["#4f46e5", "#0d9488", "#b45309"];
 type Row = {[key: string]: any};
 interface Run {cid: string; tid: string}
 
-export const FREE_FAILED = "Free AI can't answer right now. Try again later, or use AI you've already paid for.";
+export const FREE_FAILED = "Free AI can't answer right now. Try again later, or use your own AI, free or paid.";
 
 /** Free AI gave nothing. */
 class NoFreeAnswer extends Error {}

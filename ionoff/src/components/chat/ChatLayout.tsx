@@ -3650,15 +3650,17 @@ ${modelList}`;
               <div className="flex flex-wrap items-center lg:block">
               {/* 🎯 PHASE 1: Prompt Status Buttons Row - P1, P2, etc line + account button */}
               {messages.some(m => m.role === 'user' && !m.overwritten) && (
-                <div className={`order-2 min-w-0 flex-1 overflow-x-auto lg:block lg:overflow-visible ${areMobileControlsExpanded ? 'hidden' : ''}`}>
+                <div className={`order-2 min-w-0 flex-[1_1_11rem] lg:block ${areMobileControlsExpanded ? 'hidden' : ''}`}>
                 <HoverHelpTooltip
                   helpText={getHelpText('_prompts_box row') || ''}
                   enabled={!shouldShowHelp('_prompts_box row', hasHelp('_prompts_box row')) && hasHelp('_prompts_box row')}
                 >
-                <div className="ml-auto w-max pr-3 py-2 flex items-center lg:ml-0 lg:w-auto lg:px-4 lg:justify-center">
+                <div className="pr-3 py-2 flex items-center justify-end lg:px-4 lg:justify-center">
                   {/* On a phone this row and the dots share one line, with no room for a question mark of the site's story */}
                   <span data-story="account" aria-hidden="true" className="hidden lg:block w-1 h-4" />
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {/* On a phone only the prompts scroll sideways: which AI answers and the PDF stay in view */}
+                    <div className="flex min-w-0 items-center gap-2 overflow-x-auto [&>*]:shrink-0 lg:overflow-visible">
                     {(() => {
                       const sortedPrompts = messages
                         .filter(m => m.role === 'user' && !m.overwritten)
@@ -3681,6 +3683,7 @@ ${modelList}`;
                         );
                       });
                     })()}
+                    </div>
                     
                     {/* Account button: which AI answers */}
                     <button
@@ -3690,7 +3693,7 @@ ${modelList}`;
                         if (pays === 'balance') setIsBalanceDetailsOpen(!isBalanceDetailsOpen);
                         else openAccountModal();
                       }}
-                      className={`flex items-center justify-center gap-1 h-6 px-2 rounded transition-all cursor-pointer ${
+                      className={`flex shrink-0 items-center justify-center gap-1 h-6 px-2 rounded transition-all cursor-pointer ${
                         isBalanceDetailsOpen
                           ? 'bg-foreground/20 hover:bg-foreground/25'
                           : 'bg-foreground/10 hover:bg-foreground/15'

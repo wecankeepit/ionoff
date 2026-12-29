@@ -37,7 +37,7 @@ export function TranscriptButton({ getMessages, title }: TranscriptButtonProps) 
       type="button"
       onClick={save}
       disabled={state === 'making'}
-      className="flex items-center justify-center gap-0.5 h-5 w-10 px-1.5 rounded transition-all cursor-pointer bg-foreground/10 hover:bg-foreground/15 disabled:cursor-wait"
+      className="flex shrink-0 items-center justify-center gap-0.5 h-5 w-10 px-1.5 rounded transition-all cursor-pointer bg-foreground/10 hover:bg-foreground/15 disabled:cursor-wait"
       title={label}
       aria-label={label}
     >

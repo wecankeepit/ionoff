@@ -22,13 +22,13 @@ export interface OwnAccount<L = unknown> {
   signOut(): Promise<void>;
   pass(): Promise<string>;
   /** Posts a question with what pays for it, as often as it takes. */
-  through<T>(send: (more: Record<string, unknown>) => Promise<T>): Promise<T>;
+  through<T>(send: (more: Record<string, unknown>) => Promise<T>, tab?: { readonly ready: boolean; put(prompt: string): Promise<{ text: string; by: string }>; over(good: boolean): void } | null): Promise<T>;
   /** One question to up to three of the person's own plans, which grade each other. */
   council(prompt: string, how: { ais: number; heard?: (council: Council) => void; stop?: AbortSignal }): Promise<{ text: string; by: string; council?: Council }>;
   spent(cost?: number | null): void;
   lost(): void;
 }
-export const BLOOMWINNOW: { title: string; window: string; icon: string; lead: string; needs: string };
+export const BLOOMWINNOW: { title: string; window: string; tab: string; icon: string; lead: string; needs: string };
 export function ownAccount<L = unknown>(options: {
   label: string;
   copilot?: { clientId: string } | null;

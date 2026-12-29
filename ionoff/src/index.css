@@ -65,6 +65,12 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* index.html paints the page black while it loads. Once the chat is there, the page takes the theme's
+     color, or a strip that a phone's sliding browser bars uncover shows as a black box. */
+  body:has(.app-height),
+  body:has(.app-height) > #root {
+    background-color: hsl(var(--background)) !important;
+  }
   /* Scrollbar styling - default to match main background */
   *::-webkit-scrollbar {
     width: 10px;
@@ -173,4 +179,9 @@ wikiware-story {
     position: absolute;
     inset: -10px -0.375rem;
   }
+}
+
+/* A panel that unfolds under a short line ("View Details") gets a readable width of its own, not the line's. */
+details[open]:has(> summary + .relative > .max-h-96) {
+  min-width: min(18rem, 70vw);
 }

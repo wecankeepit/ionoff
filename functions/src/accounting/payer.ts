@@ -43,7 +43,7 @@ export const FREE_A_DAY = {each: 20, all: 60};
 export const FREE_MAX_AIS = 3;
 /** Free models can take minutes. An answer gets this long, and the grades get the shorter time once the answers are in. */
 export const FREE_WAIT_MS = {answer: 120_000, grades: 60_000};
-export const FREE_USED_UP = "Today's free AI is used up. It comes back at midnight UTC, or you can use AI you've already paid for.";
+export const FREE_USED_UP = "Today's free AI is used up. It comes back at midnight UTC, or you can use your own AI, free or paid.";
 
 /**
  * Whether calls to OpenRouter in this request may use free models only.

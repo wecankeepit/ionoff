@@ -46,7 +46,7 @@
  * Own kinds of change: `take(answer)` gives the checked fields of an answer that belong to the site, or null. They are kept with the
  * change. `wear(changes)` puts all that are on now on the page, before it returns.
  */
-import { safeRules, lineOf, outline, measure, lost, inkOf, wordsOf, inksFor, reaches, narrow, looks, groundOf } from './look.js';
+import { safeRules, lineOf, outline, measure, lost, inkOf, wordsOf, lettersOf, inksFor, reaches, narrow, looks, meant, besides, faces, changedIn, groundOf } from './look.js';
 import { CREDIT, safePictures, pictureKeeper } from './pictures.js';
 
 const FILES = 4, FILE_CHARS = 60_000, KEPT = 40, LOW = 600;   // LOW: a window this low has no room for the page beside the open box
@@ -123,6 +123,8 @@ const SAID = `
   code{font-family:ui-monospace,monospace;font-size:.92em}
   a{color:inherit}
 `;
+/** Words of a wish that is about more than one part. */
+const SEVERAL = /\b(all|every\w*|each|both|these|those|others?|whole|entire|any)\b/i;
 const icon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d.split('|').map((p) => `<path d="${p}"/>`).join('')}</svg>`;
 const UP = icon('m18 15-6-6-6 6'), DOWN = icon('m6 9 6 6 6-6'), SEND = icon('M12 19V5|m5 12 7-7 7 7');
 const CLIP = icon('m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48');
@@ -195,10 +197,11 @@ function mount(options) {
             <div class="files"></div><button type="button" class="fold" aria-label="Fold into one row" title="Fold into one row">${DOWN}</button><button class="go" aria-label="Send" title="Send" disabled>${SEND}</button></div></form>
         <div class="foot"><p class="say" role="status" hidden></p>
           <p class="account" hidden><span></span> <button type="button" class="which"></button></p>
-          <button type="button" class="undo" hidden>Undo</button><button type="button" class="reset" hidden>Original</button>
+          <button type="button" class="see" hidden>Show me</button><button type="button" class="undo" hidden>Undo</button><button type="button" class="reset" hidden>Original</button>
           <p class="note" hidden></p></div>
       </div>
       <div class="line aim" hidden><span>Tap what you mean</span><button type="button" class="cancel">Cancel</button></div>
+      <div class="open under"></div>
     </section>
     <div class="frame" hidden></div>`;
   const $ = (s) => root.querySelector(s);
@@ -214,7 +217,7 @@ function mount(options) {
   document.head.append(paint);
   document.documentElement.append(host);
   const html = document.documentElement;
-  let theme = 'light', busy = false, news = '', offering = false, inView = false;
+  let theme = 'light', busy = false, news = '', offering = false, inView = false, far = null;
   let folded = read(sessionStorage, key).folded === true;
 
   // ---- Keys -------------------------------------------------------------
@@ -278,7 +281,7 @@ function mount(options) {
   addEventListener('resize', watchView);
   /** Unfolds the answers and brings the last one to view. */
   function showAnswers() {
-    folded = false; bubble.classList.remove('news'); sit(); place();
+    folded = false; bubble.classList.remove('news'); sit(); place(); shownAt = Date.now();
     if (seat.classList.contains('boxed')) { if (box.hidden) open(); seen.scrollTop = seen.scrollHeight; return; }
     const last = [...seen.children].filter((el) => el.className.startsWith('you')).pop() || seen;
     const tall = seen.lastElementChild ? seen.lastElementChild.getBoundingClientRect().bottom - last.getBoundingClientRect().top : 0;
@@ -286,20 +289,34 @@ function mount(options) {
     const smooth = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
     if (tall > innerHeight - host.offsetHeight - 24) last.scrollIntoView({ block: 'start', behavior: smooth }); else seat.scrollIntoView({ block: 'end', behavior: smooth });
   }
+  /** The first part that a change reached, when none of them is in view. */
+  function outOfView(touched) {
+    const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.bottom > 0 && r.top < innerHeight - host.offsetHeight && r.right > 0 && r.left < innerWidth; };
+    const parts = touched.filter((el) => el.isConnected && el.getClientRects().length);
+    return parts.some(seen) ? null : parts[0] || null;
+  }
+  /** Brings it to view. */
+  function showChange(touched) {
+    outOfView(touched)?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
   bubble.addEventListener('click', () => { showAnswers(); save(); });
   seat.shadowRoot.querySelector('button').addEventListener('click', () => { folded = true; save(); sit(); place(); onEvent('folded'); bubble.focus({ preventScroll: true }); });
-  let given = -1;
+  let given = -1, shownAt = 0;
   /** Above a phone's keyboard, and with room left for it at the end of the page. */
   function place() {
     const v = window.visualViewport, up = v && v.scale === 1 ? Math.max(0, Math.round(innerHeight - v.offsetTop - v.height)) : 0;
     if (host.style.bottom !== `${up}px`) host.style.setProperty('bottom', `${up}px`, 'important');
     // In a low window the open box lies over the page: moving everything up would leave nothing of it.
-    // While someone points, nothing may move under the pointer.
-    const tall = aim.hidden && (box.hidden || innerHeight >= LOW) ? host.offsetHeight : given;
+    // While someone points, the row is as low as the closed box, and so is its room: left as high as the open box, that part of the page stood empty.
+    const tall = box.hidden || innerHeight >= LOW ? host.offsetHeight : given;
     if (tall !== given && tall > 0) {
+      // What stood right above the box stays right above it when the box grows, for example by the strip of the AI in the browser.
+      const end = folded || !seat.isConnected || seat.classList.contains('boxed') ? 0 : seat.getBoundingClientRect().bottom;
+      const follow = given > 0 && tall > given && end > 0 && (Date.now() - shownAt < 1000 || (end <= innerHeight - given + 1 && end > innerHeight - tall));
       given = tall;
       html.style.setProperty('--wikiware-room', `${tall}px`);
       if (room === 'page') html.style.setProperty('padding-bottom', `${tall}px`, 'important');
+      if (follow) { seat.style.setProperty('scroll-margin-bottom', `${tall}px`, 'important'); seat.scrollIntoView({ block: 'end', behavior: 'auto' }); }
     }
   }
   /** Behind an open dialog the page can't be measured: the browser says that nothing is there. */
@@ -329,7 +346,7 @@ function mount(options) {
   const wear = (changes, still = '') => { if (own) own.wear(changes); paint.textContent = changes.map((c) => worn(c.css)).join('\n') + still; return pictures.show(changes.flatMap((c) => c.pictures || [])); };
   // Puts a change on; takes it off again if something protected got lost, or if its pictures found no place. Says why, or nothing.
   function tryOn(change) {
-    const before = guarded(), legible = wordsOf(host);
+    const before = guarded(), legible = wordsOf(host), letters = lettersOf(legible.keys());
     const count = (changes) => changes.flatMap((c) => c.pictures || []).length;
     const placed = wear([...state.changes, change], STILL);
     // A model that colors the ground often forgets the letters on it, and says that they can be read.
@@ -338,7 +355,7 @@ function mount(options) {
       // A few rounds: a new ink is inherited, by parts on another ground too, which then need their own.
       let best = change.css, least = faint();
       for (let round = 0; round < 3 && least; round++) {
-        const inks = inksFor(legible, host);
+        const inks = inksFor(legible, host, letters);
         if (!inks) break;
         change.css = `${change.css}\n${inks}`; wear([...state.changes, change], STILL);
         const now = faint();
@@ -389,6 +406,7 @@ function mount(options) {
     row.setAttribute('aria-expanded', String(!box.hidden));
     $('.chips').hidden = !!talk.length || busy || !suggestions.length;
     $('.undo').hidden = $('.reset').hidden = !state.changes.length || busy;
+    $('.see').hidden = !far || busy || !state.changes.length;
     go.disabled = busy || !wish.value.trim();
     $('.box').setAttribute('aria-busy', String(busy));
     sit(); place();
@@ -458,16 +476,18 @@ function mount(options) {
     if (refused.length && !answer.later) { onEvent('refused', { wish: text }); return ['That is not something this box can change yet, so the page was left as it was.']; }
     onEvent(answer.later ? 'noted' : 'unchanged', { wish: text, refused });
     // With nothing changed, a model may still say that it built what was asked. So the box says this one itself.
-    return [answer.later ? 'This needs new code, so nothing has changed yet. It is noted for the daily cycle.' : answer.say || 'Nothing changed. Try saying it another way.'];
+    return [answer.later ? 'This needs new code, so nothing has changed yet. It is noted for the daily cycle.' : (String(answer.css || '').trim() ? '' : answer.say) || 'Nothing changed. Try saying it another way, or point at the part you mean.'];
   }
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = wish.value.trim(), sent = files, at = describe(), aim = at ? target : null, reading = inView;
     if (!text || busy) return;
-    let asked = null;
+    let asked = null, touched = null; far = null;
     const before = talk.filter((m) => !m.off).map(({ role, content }) => ({ role, content }));
     talk.push({ role: 'user', content: text });
     busy = true; wish.value = ''; files = []; drawFiles(); grow(); drawTalk(); tell('Working on it…'); drawAccount();
+    // Somebody who reads the conversation sees the new question whole. Else the page stays where it is: it may be what the wish is about.
+    if (reading && !folded) showAnswers();
     if (matchMedia('(pointer: fine)').matches) wish.focus({ preventScroll: true });   // the button that sent it may be gone
     host.dispatchEvent(new Event('wikiware-asked', { bubbles: true }));   // for the record of the visit (visit.js)
     onEvent('wished', { wish: text });
@@ -480,7 +500,9 @@ function mount(options) {
       const shade = !aim && shades.size === 1 && /\b(background|theme|mode)\b/i.test(text) && !/\b(text|letter|font|word|title|heading|button|link|card|panel|box|row|table|picture|not|less|than|without)s?\b/i.test(text) ? [...shades][0] : '';
       // A model may change the whole page when one part was pointed at, or something that isn't there: it is told so and asked once more.
       const flaw = (found) => {
-        const { css } = safeRules(found.css);
+        const { css, refused } = safeRules(found.css);
+        // Its words say that something was changed, and none of its rules is one.
+        if (!css && String(found.css || '').trim() && !refused.length && !found.later && !found.pictures?.length && !own?.take(found)) return 'None of your last CSS could be used, so nothing changed: write plain rules, a selector and then its declarations in braces.';
         if (!css || found.pictures?.length) return '';
         if (aim?.isConnected && !reaches(css, aim)) return 'This is about the part I pointed at, <pointed-at>, and the change has to be on that part.';
         if (own?.take(found) || !worn(css)) return '';
@@ -496,9 +518,20 @@ function mount(options) {
         if (again && safeRules(again.css).css && !flaw(again)) answer = again;
         else if (!aim?.isConnected || reaches(safeRules(answer.css).css, aim)) answer = { ...answer, css: '', say: missed ? `The background didn't come out ${shade}, so the page is as it was. Try again, or name the color.` : 'That changed nothing that can be seen, so the page is as it was. Try saying it another way.' };
       }
+      // One part was named and many get the change: whether they were meant too, the model is asked once.
+      const one = !wrong && !aim && !answer.pictures?.length && !SEVERAL.test(text) ? meant(text, host, closed) : null;
+      if (one && reaches(safeRules(answer.css).css, one)) {
+        const others = besides(safeRules(answer.css).css, one, host, closed), it = `"${one.textContent.replace(/\s+/g, ' ').trim()}"`;
+        if (others.length) {
+          const again = await put(`${text}\n\n(Your last CSS changes ${it} and ${others.length} other part${others.length > 1 ? 's' : ''} of the page, such as ${others.slice(0, 3).map((el) => lineOf(el, words, 60)).join('; ')}. If my words are about ${it} alone, limit the CSS to it. If they are about the others too, give the same CSS again.)`).catch(() => null);
+          if (again && reaches(safeRules(again.css).css, one)) answer = again;
+        }
+      }
       // One of many parts with the same name was meant, unless the words say more.
-      if (aim?.isConnected && answer.css && !/\b(all|every\w*|each|both|these|those|others?|whole|entire|any)\b/i.test(text)) answer = { ...answer, css: narrow(safeRules(answer.css).css, aim) };
+      if (aim?.isConnected && answer.css && !SEVERAL.test(text)) answer = { ...answer, css: narrow(safeRules(answer.css).css, aim) };
+      const were = faces(host);
       const [said, changed] = apply(text, answer);
+      if (changed && !aim) { wear(state.changes, STILL); touched = changedIn(were, faces(host)); wear(state.changes); }
       Object.assign(talk[talk.length - 1], changed ? { change: true } : {});
       talk.push({ role: 'assistant', content: said.slice(0, 12000), ...(changed ? { change: true } : {}) });
       busy = false;
@@ -522,11 +555,15 @@ function mount(options) {
     // A question's answer is what the visitor waits for. A change is looked at on the page, so nothing moves, unless the
     // conversation was being read: then its end stays in view.
     if ((asked || (asked === false && reading)) && !folded) showAnswers();
+    else if (asked === false && touched) showChange(touched);
+    // Whoever reads the conversation stays there, and gets a way to what changed.
+    if (asked === false && reading && !folded && touched && outOfView(touched)) { far = touched; draw(); }
   });
   // A wish that was taken back stays to be read but is no longer part of what is asked: a small model does it again, also when told not to.
   const forget = (all) => { const at = talk.map((m) => !!m.change && !m.off && m.role === 'user').lastIndexOf(true); talk.forEach((m, i) => { if (m.change && (all || (at >= 0 && i >= at))) m.off = true; }); };
-  $('.undo').addEventListener('click', () => { const last = state.changes.pop(); wear(state.changes); forget(false); save(); drawTalk(); tell('Undone.'); onEvent('undone', { wish: last?.wish }); });
-  $('.reset').addEventListener('click', () => { state.changes = []; wear([]); forget(true); save(); drawTalk(); tell('This is the original again.'); onEvent('reset'); });
+  $('.see').addEventListener('click', () => { const to = far; far = null; if (innerHeight < LOW) close(false); draw(); showChange(to); });
+  $('.undo').addEventListener('click', () => { far = null; const last = state.changes.pop(); wear(state.changes); forget(false); save(); drawTalk(); tell('Undone.'); onEvent('undone', { wish: last?.wish }); });
+  $('.reset').addEventListener('click', () => { far = null; state.changes = []; wear([]); forget(true); save(); drawTalk(); tell('This is the original again.'); onEvent('reset'); });
 
   // ---- Which AI answers --------------------------------------------------
   function drawAccount() {
@@ -568,7 +605,14 @@ function mount(options) {
   };
   function startPointing() {
     // The page gets no touch or click while the visitor points, so nothing is pressed by accident.
-    const under = (e) => document.elementsFromPoint(e.clientX, e.clientY).find((el) => el !== host && el !== seat && el !== document.documentElement && el !== document.body) || null;
+    // A frame (a video from elsewhere) keeps its touches to itself, so it lets them through meanwhile and is looked up by its place.
+    const frames = [...document.querySelectorAll('iframe')].filter((el) => el.getClientRects().length).map((el) => [el, el.style.getPropertyValue('pointer-events'), el.style.getPropertyPriority('pointer-events')]);
+    frames.forEach(([el]) => el.style.setProperty('pointer-events', 'none', 'important'));
+    const under = (e) => {
+      const el = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el !== host && el !== seat && el !== document.documentElement && el !== document.body) || null;
+      const inFrame = frames.find(([f]) => { const r = f.getBoundingClientRect(); return el?.contains(f) && e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; });
+      return inFrame ? inFrame[0] : el;
+    };
     const ours = (e) => e.composedPath().includes(host);
     const swallow = (e) => { if (!ours(e)) { e.preventDefault(); e.stopImmediatePropagation(); } };
     const move = (e) => { if (!ours(e)) frameOn(under(e)); };
@@ -579,6 +623,7 @@ function mount(options) {
     box.hidden = true; aim.hidden = false; sit(); place();
     stopPointing = () => {
       listeners.forEach(([type, fn]) => window.removeEventListener(type, fn, true));
+      frames.forEach(([el, was, how]) => (was ? el.style.setProperty('pointer-events', was, how) : el.style.removeProperty('pointer-events')));
       aim.hidden = true; frameOn(null); box.hidden = false; stopPointing = null;
       sit(); place(); wish.focus({ preventScroll: true });
     };
@@ -611,7 +656,7 @@ function mount(options) {
   state.changes = state.changes.map((c) => ({ ...c, css: safeRules(c.css).css, pictures: safePictures(c.pictures) || undefined, own: (own && c.own && own.take(c.own)) || undefined }));
   wear(state.changes);
   dress(); drawTalk(); soon(); drawAccount();
-  return { open, close, tell, host, answers: seat, place };
+  return { open, close, tell, host, answers: seat, under: $('.under'), place };
 }
 
 export { mount };

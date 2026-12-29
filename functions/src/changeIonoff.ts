@@ -35,7 +35,7 @@ const {site: SITE, gateway: GATEWAY} = require("../wikiware/settings");
 const PUBLIC_COPY = "wecankeepit/ionoff";
 const FILE_CHARS = 60_000;
 const LIGHT_MAX = 60; // a minute, for calls that ask no model
-const USED_UP = "Today's free AI is used up. It comes back at midnight UTC, or you can use AI you've already paid for.";
+const USED_UP = "Today's free AI is used up. It comes back at midnight UTC, or you can use your own AI, free or paid.";
 
 const INSTRUCTIONS = `You are the prompt box at the very bottom of ionoff.com, for ionoff itself. The site is called ionoff. ionoff asks several AI models at once and shows their answers in one \
 chat. Its motto is "better than any lone AI chatbot". A visitor writes to you to change how ionoff looks, in their own \
@@ -221,7 +221,7 @@ export const changeIonoff = onCall(
       if (usedUp) throw new HttpsError("resource-exhausted", USED_UP);
       if (error.account) throw new HttpsError("failed-precondition", error.message, held ? {account: error.account} : undefined);
       throw new HttpsError("unavailable", held || over ? "No answer came. Your words are still here, so you can try again." :
-        "Free AI can't answer right now. Try again later, or use AI you've already paid for.");
+        "Free AI can't answer right now. Try again later, or use your own AI, free or paid.");
     }
   }
 );

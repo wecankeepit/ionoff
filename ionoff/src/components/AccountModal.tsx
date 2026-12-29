@@ -104,7 +104,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({ isOpen, onClose, ema
               onClick={() => { onClose(); chooseAccount({ chat: true }); }}
               className={`${wide} bg-primary text-primary-foreground hover:opacity-90`}
             >
-              Use AI you&rsquo;ve already paid for
+              Use your own AI, free or paid
             </button>
           </>
         )}
