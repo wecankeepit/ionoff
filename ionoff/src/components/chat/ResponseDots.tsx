@@ -745,7 +745,7 @@ export const ResponseDots: React.FC<ResponseDotsProps> = ({
             }}
             title={
               dot.messageId
-                ? 'Model response'
+                ? `Response ${index + 1}`
                 : 'Waiting for response...'
             }
           />

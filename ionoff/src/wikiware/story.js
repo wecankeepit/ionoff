@@ -1,15 +1,16 @@
 /* eslint-disable */
 /**
- * story.js: lets a reader trace each part of a page back to how it came to be. A faint question mark sits beside a part that has a
- * story; it opens a panel with the passages behind that part, oldest first, and what happened before, between and after
- * them one press away. server/story.js makes `story` out of the site's annotations.json: { places, passages },
- * and a note above them if the site has one.
+ * story.js: lets a reader trace each part of a page back to how it came to be. At first there is one faint question mark, beside the
+ * wikiware box (the place with `control`). It shows and hides all the others, one beside each part that has a story. Each of those opens
+ * a panel with the passages behind its part, oldest first, and what happened before, between and after them one press away.
+ * server/story.js makes `story` out of the site's annotations.json: { places, passages }, and a note above them if the site has one.
  *
  *   const panel = storyPanel({ story, show: (place) => marks.show(place), closed: (place) => marks.focus(place) });
  *   const marks = storyMarks((m) => panel.take('page', m), story.places.map((p, i) => ({ ...p, id: i })));
  *
  * A page in a frame runs storyMarks there and passes each message up; `show` and `closed` then go down to it as the messages
- * { wikiware: 1, type: 'story-show' or 'story-focus', place }.
+ * { wikiware: 1, type: 'story-show' or 'story-focus', place }. Where the parts are in several documents, `marks` goes to each of them as
+ * { wikiware: 1, type: 'story-marks', shown }, so that the one control reaches them all.
  *
  * Both stand apart from the page's own styles and are drawn outside its body, so that a visitor's changes to the page leave them alone:
  * the marks take their color from the part they belong to, and go where it goes. The page sets the panel's colors with --story-bg,
@@ -29,7 +30,7 @@ function storyMarks(post, places) {
     button[hidden] { display: none; }
     b { display: block; border-radius: 50%; }
     span { display: block; box-sizing: border-box; width: ${SEEN}px; height: ${SEEN}px; border: 1px solid; border-radius: 50%; font: 10px/${SEEN - 2}px Arial, sans-serif; text-align: center; opacity: 0.5; transition: opacity 0.15s; }
-    button:hover span, button:focus-visible span { opacity: 1; }
+    button:hover span, button:focus-visible span, button[aria-pressed=true] span { opacity: 1; }
     button:focus-visible { outline: 2px solid; outline-offset: -2px; border-radius: 50%; }
     i { position: absolute; box-sizing: border-box; border: 2px solid; border-radius: 6px; pointer-events: none; opacity: 0; animation: seen 1.8s ease-out; }
     @keyframes seen { 0%, 60% { opacity: 0.8; } 100% { opacity: 0; } }
@@ -37,23 +38,26 @@ function storyMarks(post, places) {
     @media print { button, i { display: none; } }
   </style>`;
 
+  const CONTROL_NAME = 'Question marks that tell how each part of this site came to be', CONTROL = ['Show how each part of this site came to be', 'Hide the question marks'];
+  let shown = false;   // the marks other than the control
   const marks = places.map((place) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.hidden = true;
     const label = place.whole ? 'How this site came to be' : `How ${place.name} came to be`;
-    button.title = label;
-    button.setAttribute('aria-label', label);
+    button.title = place.control ? CONTROL[0] : label;
+    button.setAttribute('aria-label', place.control ? CONTROL_NAME : label);
+    if (place.control) button.setAttribute('aria-pressed', 'false');
     button.innerHTML = '<b><span aria-hidden="true">?</span></b>';
-    button.addEventListener('click', () => post({ type: 'story', place: place.id }));
+    button.addEventListener('click', () => { if (place.control) all(!shown); else post({ type: 'story', place: place.id }); });
     inside.append(button);
     return { place, button, was: '' };
   });
-  const all = (place) => { try { return [...document.querySelectorAll(place.at)]; } catch (_) { return []; } };
+  const matching = (place) => { try { return [...document.querySelectorAll(place.at)]; } catch (_) { return []; } };
   /** Where a part's mark goes: beside the first of the elements that can be seen now, when a page has several for one part. */
   function find(place) {
     let first = null;
-    for (const el of all(place)) {
+    for (const el of matching(place)) {
       const at = spot(el, place.side);
       if (at && !at.away) return { el, at };
       if (at && !first) first = { el, at };
@@ -127,21 +131,24 @@ function storyMarks(post, places) {
     const parts = (c) => (/^rgba?\(/.test(c) ? c.match(/[\d.]+/g).map(Number) : null), light = (n) => n && n[0] * 0.3 + n[1] * 0.59 + n[2] * 0.11;
     const clear = (s) => s.backgroundImage === 'none' && (parts(s.backgroundColor) || [])[3] < 0.5;
     let up = el;
-    while (up && clear(getComputedStyle(up))) up = up.parentElement;
+    // The place beside the wikiware box lies within the box, so its ground is the box's.
+    while (up && clear(getComputedStyle(up))) up = up.assignedSlot || up.parentElement || up.getRootNode().host;
     const under = up && getComputedStyle(up);
     const at = !under ? 255 : under.backgroundImage === 'none' ? light(parts(under.backgroundColor)) : null, ink = light(parts(color));
     return at == null || ink == null || Math.abs(at - ink) > 70 ? color : at > 128 ? '#111' : '#fff';
   }
 
-  let there = '', due = false;
+  let there = null, due = false;
   function draw() {
     due = false;
     if (host.parentNode !== root) root.append(host);
     const zero = host.getBoundingClientRect(), found = [];
     for (const m of marks) {
+      if (!shown && !m.place.control) { m.button.hidden = true; continue; }
       const { at } = find(m.place);
-      // The mark for the whole story stays, in the corner, when a visitor's change took its part away.
-      const s = at || (m.place.whole && m.place.corner !== false ? { x: root.clientWidth - 16, y: 16, fixed: true, color: getComputedStyle(document.body || root).color, ground: '' } : null);
+      // The control and the mark for the whole story stay, in the corner, when a visitor's change took their part away. A box that is folded away takes the control along.
+      const lost = m.place.control ? !matching(m.place).length : m.place.whole;
+      const s = at || (lost && m.place.corner !== false ? { x: root.clientWidth - 16, y: 16, fixed: true, color: getComputedStyle(document.body || root).color, ground: '' } : null);
       if (at) found.push(m.place.id);
       m.button.hidden = !s || Boolean(s.away);
       if (m.button.hidden) continue;
@@ -154,12 +161,21 @@ function storyMarks(post, places) {
       Object.assign(m.button.style, { position: s.fixed ? 'fixed' : 'absolute', left: `${left}px`, top: `${top}px`, color: s.color });
       Object.assign(m.button.firstChild.style, { background: s.ground, transform: edge ? `translateX(${edge}px)` : '' });
     }
-    if (there !== found.join()) { there = found.join(); post({ type: 'story-places', there: found }); }
+    if (there !== `${shown} ${found}`) { there = `${shown} ${found}`; post({ type: 'story-places', there: found, shown }); }
   }
   /** At the next frame, once for however much changed. A fault here is never the page's fault, so it is kept from the page's own reports. */
   const soon = () => { if (!due) { due = true; requestAnimationFrame(() => { try { draw(); } catch (err) { console.warn('[story]', err); } }); } };
   let settled = null;
   const change = () => { soon(); clearTimeout(settled); settled = setTimeout(soon, 450); };   // and again when colors have finished fading
+
+  /** Shows or hides every mark but the control. `told`: by the page around, which then knows already. */
+  function all(on, told = false) {
+    if (on === shown) return;
+    shown = on;
+    for (const m of marks) if (m.place.control) { m.button.setAttribute('aria-pressed', String(on)); m.button.title = CONTROL[on ? 1 : 0]; }
+    draw();
+    if (!told) post({ type: 'story-marks', shown });
+  }
 
   const markOf = (id) => marks.find((m) => m.place.id === id);
   function show(id) {
@@ -189,18 +205,19 @@ function storyMarks(post, places) {
       if (!m || m.wikiware !== 1 || (e.source !== parent && e.source !== parent.parent)) return;
       if (m.type === 'story-show') show(m.place);
       if (m.type === 'story-focus') focus(m.place);
+      if (m.type === 'story-marks') all(Boolean(m.shown), true);
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
-  return { show, focus };
+  return { show, focus, all };
 }
 
 /**
  * The panel. `show(place)` points at a part on the page, `closed(place)` gives the focus back to the mark it was opened from, `size(px)` says how
- * much of the window's right side it takes (0 when closed, and on a narrow screen, where it lies over the lower part), and `code(path)`
- * gives the address of a published file.
+ * much of the window's right side it takes (0 when closed, and on a narrow screen, where it lies over the lower part), `marks(shown)` passes on
+ * whether the marks are shown, for parts in several documents, and `code(path)` gives the address of a published file.
  */
-function storyPanel({ story, show = () => {}, closed = () => {}, size = () => {}, code = (path) => `source/${path}.txt` }) {
+function storyPanel({ story, show = () => {}, closed = () => {}, size = () => {}, marks = () => {}, code = (path) => `source/${path}.txt` }) {
   const { places, passages, note = '' } = story;
   const host = document.createElement('wikiware-story');
   const root = host.attachShadow({ mode: 'open' });
@@ -233,7 +250,7 @@ function storyPanel({ story, show = () => {}, closed = () => {}, size = () => {}
   </aside>`;
   const [aside, body, title] = ['aside', '.body', '#title'].map((s) => root.querySelector(s));
   const seen = new Map();   // document → the places that can be seen in it now
-  let from = null, opener = null, own = new Set(), open = new Set(), listed = false;
+  let from = null, opener = null, marked = false, own = new Set(), open = new Set(), listed = false;
 
   const make = (tag, props, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids); return el; };
   const canSee = (id) => [...seen.values()].some((list) => list.includes(id));
@@ -263,8 +280,8 @@ function storyPanel({ story, show = () => {}, closed = () => {}, size = () => {}
         ariaLabel: start === 0 || i === passages.length - 1 ? null : 'What came in between',
         onclick: () => { run.forEach((n) => open.add(n)); draw(start); } }));
     }
-    // The whole story also leads to the parts that have no question mark, or none that can be seen now. Every other view leads to the whole.
-    const unseen = places.map((p, id) => ({ ...p, id })).filter((p) => !p.whole && !canSee(p.id) && passages.some((q) => q.at.includes(p.id)));
+    // The whole story also leads to the parts that have no question mark of their own, or none that can be seen now. Every other view leads to the whole.
+    const unseen = places.map((p, id) => ({ ...p, id })).filter((p) => !p.whole && (p.control || !canSee(p.id)) && passages.some((q) => q.at.includes(p.id)));
     if (places[from].whole && unseen.length) {
       const only = make('div', { className: 'only' });
       const list = () => only.replaceChildren('Or read only about ', ...unseen.flatMap((p, k) => [
@@ -323,7 +340,12 @@ function storyPanel({ story, show = () => {}, closed = () => {}, size = () => {}
     /** A message of storyMarks, from the document it runs in. */
     take(where, m) {
       if (m.type === 'story' && Number.isInteger(m.place)) { if (!aside.hidden && from === m.place) close(); else openAt(m.place); }
-      if (m.type === 'story-places' && Array.isArray(m.there)) { seen.set(where, m.there.filter(Number.isInteger)); reach(); }
+      if (m.type === 'story-marks') { marked = Boolean(m.shown); marks(marked); if (!marked) close(); }
+      if (m.type === 'story-places' && Array.isArray(m.there)) {
+        seen.set(where, m.there.filter(Number.isInteger));
+        reach();
+        if (Boolean(m.shown) !== marked) marks(marked);   // a document that was opened since
+      }
     },
   };
 }

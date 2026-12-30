@@ -45,6 +45,16 @@ test('dropControls leaves the words and the names of the AIs, and no controls', 
   expect(root.textContent!.replace(/\s+/g, ' ').trim()).toBe('google collapsed The answer');
 });
 
+test('dropControls prints a closed panel as its line only, and an opened one whole', () => {
+  const root = document.createElement('div');
+  root.innerHTML = `
+    <div><details><summary>View Details</summary><div>Prioritize: Balance</div></details></div>
+    <div><details open><summary>API Call</summary><div>model: x</div></details></div>`;
+  dropControls(root);
+  expect(root.textContent!.replace(/\s+/g, ' ').trim()).toBe('View Details API Callmodel: x');
+  expect(root.querySelector<HTMLElement>('div > details[open]')!.parentElement!.style.width).toBe('100%');
+});
+
 test('file names say what and when', () => {
   const day = new Date(2026, 11, 27, 20, 30);
   expect(transcriptFileName('Café: OSS harnesses?', day)).toBe('ionoff-cafe-oss-harnesses-2026-12-27.pdf');

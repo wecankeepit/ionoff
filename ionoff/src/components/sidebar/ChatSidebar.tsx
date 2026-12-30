@@ -595,8 +595,9 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
 
       {/* Sidebar */}
       <aside
+        inert={!isOpen}
         className={`
-          fixed inset-y-0 left-0 z-50
+          fixed top-0 bottom-[var(--wikiware-room,0px)] left-0 z-50
           bg-muted border-r border-border sidebar
           transform transition-transform duration-200 ease-in-out
           ${isOpen ? 'translate-x-0' : '-translate-x-full'}
@@ -610,6 +611,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
             variant="ghost"
             size="sm"
             onClick={onToggle}
+            aria-label="Hide sidebar"
             className="h-8 w-8 p-0"
           >
             <X className="h-4 w-4" />
@@ -1084,14 +1086,14 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
                   title={leaderboardViewMode === 'creator' ? 'Click to show individual models' : 'Click to show AI creators'}
                 >
                   {leaderboardViewMode === 'creator' ? 'leaderboard' : 'AI model leaderboard'}
-                  {shouldShowHelp('leaderboard', hasHelp('leaderboard')) && (
-                    <HelpTooltip
-                      helpText={getHelpText('leaderboard') || ''}
-                      onHelpViewed={() => markInteracted('leaderboard')}
-                      size="sm"
-                    />
-                  )}
                 </button>
+                {shouldShowHelp('leaderboard', hasHelp('leaderboard')) && (
+                  <HelpTooltip
+                    helpText={getHelpText('leaderboard') || ''}
+                    onHelpViewed={() => markInteracted('leaderboard')}
+                    size="sm"
+                  />
+                )}
 
                 {/* Show All toggle button - only shown when expanded AND more than 3 items */}
                 {leaderboardExpanded && anyLeaderboardHasMoreThan3 && (

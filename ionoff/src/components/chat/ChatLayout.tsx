@@ -693,12 +693,13 @@ export const ChatLayout: React.FC = () => {
     });
   };
 
-  const ThemeToggle: React.FC = () => (
+  // `inRow`: in a phone's row with the dots, where the question mark of the site's story would lie on the next control
+  const ThemeToggle: React.FC<{ inRow?: boolean }> = ({ inRow }) => (
     <Button
       variant="outline"
       size="sm"
       onClick={toggleTheme}
-      data-story="whole"
+      data-story={inRow ? undefined : 'whole'}
       className="h-9 w-9 p-0 bg-background border border-border shadow-sm rounded-full hover:bg-muted transition-colors"
       title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
     >
@@ -3063,50 +3064,40 @@ ${modelList}`;
 
       {/* Main content area */}
       <div className="flex-1 flex flex-col overflow-hidden relative">
-        {/* Desktop-only: Fixed top-left controls - always visible on desktop */}
-        {/* When header is collapsed AND status section is visible, move down to avoid overlap with prompts/dots */}
-        {(() => {
-          const statusSectionVisible = messages.some(m => m.role === 'user');
-          const shouldMoveDown = isTopSectionCollapsed && statusSectionVisible;
-          // When moved down: position in the gap between dots row and first message
-          // Accounts for: prompts row (~40px) + dots row (~48px) - positioned just below dots
-          const topPosition = shouldMoveDown ? 'top-[100px]' : 'top-4';
+        {/* Desktop-only: top-left controls, in the same corner whether the header is open or closed.
+            Closed, they stand beside the prompts and dots, which leave them room (lg:px-44 below). */}
+        <div className="hidden lg:flex absolute top-4 left-4 z-50 items-center gap-2">
+          {/* Sidebar toggle */}
+          <button
+            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+            className="h-9 w-9 p-0 hover:bg-muted bg-background border-2 border-primary/30 shadow-md hover:border-primary/50 transition-all rounded-full flex items-center justify-center"
+            title={isSidebarOpen ? "Hide sidebar" : "Show sidebar"}
+          >
+            {isSidebarOpen ? (
+              <ChevronLeft className="h-5 w-5 text-primary" />
+            ) : (
+              <ChevronRight className="h-5 w-5 text-primary" />
+            )}
+          </button>
           
-          return (
-            <div className={`hidden lg:flex absolute ${topPosition} left-4 z-50 items-center gap-2`}>
-              {/* Sidebar toggle */}
-              <button
-                onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-                className="h-9 w-9 p-0 hover:bg-muted bg-background border-2 border-primary/30 shadow-md hover:border-primary/50 transition-all rounded-full flex items-center justify-center"
-                title={isSidebarOpen ? "Hide sidebar" : "Show sidebar"}
-              >
-                {isSidebarOpen ? (
-                  <ChevronLeft className="h-5 w-5 text-primary" />
-                ) : (
-                  <ChevronRight className="h-5 w-5 text-primary" />
-                )}
-              </button>
-              
-              {/* Header windowshade control */}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={toggleWindowshades}
-                className="h-9 w-9 p-0 hover:bg-muted bg-background border-2 border-primary/30 shadow-md hover:border-primary/50 transition-all rounded-full"
-                title={isTopSectionCollapsed ? "Show controls" : "Hide controls"}
-              >
-                {isTopSectionCollapsed ? (
-                  <ChevronDown className="h-5 w-5 text-primary" />
-                ) : (
-                  <ChevronUp className="h-5 w-5 text-primary" />
-                )}
-              </Button>
-              
-              {/* Theme toggle */}
-              <ThemeToggle />
-            </div>
-          );
-        })()}
+          {/* Header windowshade control */}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={toggleWindowshades}
+            className="h-9 w-9 p-0 hover:bg-muted bg-background border-2 border-primary/30 shadow-md hover:border-primary/50 transition-all rounded-full"
+            title={isTopSectionCollapsed ? "Show controls" : "Hide controls"}
+          >
+            {isTopSectionCollapsed ? (
+              <ChevronDown className="h-5 w-5 text-primary" />
+            ) : (
+              <ChevronUp className="h-5 w-5 text-primary" />
+            )}
+          </Button>
+          
+          {/* Theme toggle */}
+          <ThemeToggle />
+        </div>
 
         {/* Desktop-only: Fixed bottom-left prompt control - only show when there are messages (not in new conversation view) */}
         {messages.length > 0 && (
@@ -3537,6 +3528,7 @@ ${modelList}`;
                         setIsModelSearchOpen(false);
                         setModelSearchQuery('');
                       }}
+                      aria-label="Close the model search"
                       className="h-8 w-8 p-0"
                     >
                       <X className="h-4 w-4" />
@@ -3642,12 +3634,12 @@ ${modelList}`;
         )}
 
         {/* Chat window */}
-        <div className="flex-1 flex flex-col overflow-hidden relative">
+        <div role="main" className="flex-1 flex flex-col overflow-hidden relative">
           {/* Status Bar - Fixed at top of chat area (show only when current conversation has user messages) */}
           {messages.some(m => m.role === 'user') && (
             <div className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm">
               {/* Phones: prompts and dots share one row, dots first. Desktop (lg): two rows, prompts first. */}
-              <div className="flex flex-wrap items-center lg:block">
+              <div className={`flex flex-wrap items-center lg:block ${isTopSectionCollapsed ? 'lg:min-h-[4.25rem]' : ''}`}>
               {/* 🎯 PHASE 1: Prompt Status Buttons Row - P1, P2, etc line + account button */}
               {messages.some(m => m.role === 'user' && !m.overwritten) && (
                 <div className={`order-2 min-w-0 flex-[1_1_11rem] lg:block ${areMobileControlsExpanded ? 'hidden' : ''}`}>
@@ -3655,12 +3647,12 @@ ${modelList}`;
                   helpText={getHelpText('_prompts_box row') || ''}
                   enabled={!shouldShowHelp('_prompts_box row', hasHelp('_prompts_box row')) && hasHelp('_prompts_box row')}
                 >
-                <div className="pr-3 py-2 flex items-center justify-end lg:px-4 lg:justify-center">
+                <div className={`pr-3 py-2 flex items-center justify-end lg:justify-center ${isTopSectionCollapsed ? 'lg:px-44' : 'lg:px-4'}`}>
                   {/* On a phone this row and the dots share one line, with no room for a question mark of the site's story */}
                   <span data-story="account" aria-hidden="true" className="hidden lg:block w-1 h-4" />
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2 lg:flex-wrap lg:justify-center">
                     {/* On a phone only the prompts scroll sideways: which AI answers and the PDF stay in view */}
-                    <div className="flex min-w-0 items-center gap-2 overflow-x-auto [&>*]:shrink-0 lg:overflow-visible">
+                    <div className="flex min-w-0 items-center gap-2 overflow-x-auto [&>*]:shrink-0 lg:flex-wrap lg:justify-center lg:overflow-visible">
                     {(() => {
                       const sortedPrompts = messages
                         .filter(m => m.role === 'user' && !m.overwritten)
@@ -3743,7 +3735,7 @@ ${modelList}`;
               )}
 
               {/* Response Dots Row - Dot line with mobile triplet controls */}
-              <div className="order-1 px-3 py-2 flex items-center gap-3 relative lg:px-4 lg:py-3 lg:justify-center">
+              <div className={`order-1 px-3 py-2 flex items-center gap-3 relative lg:py-3 lg:justify-center ${isTopSectionCollapsed ? 'lg:px-44' : 'lg:px-4'}`}>
                 {/* Mobile-only: Triplet controls - in the flow, so they can never cover a dot */}
                 <div className="lg:hidden flex items-center gap-2">
                   {areMobileControlsExpanded ? (
@@ -3778,7 +3770,7 @@ ${modelList}`;
                       </Button>
                       
                       {/* Theme toggle */}
-                      <ThemeToggle />
+                      <ThemeToggle inRow />
                       
                       {/* Collapse button */}
                       <button
@@ -3826,7 +3818,7 @@ ${modelList}`;
                       
                       {/* Control 3: Theme toggle - show if visibleCount >= 3 */}
                       {visibleMobileControlsCount >= 3 && (
-                        <ThemeToggle />
+                        <ThemeToggle inRow />
                       )}
                       
                       {/* Expander button - show if not all 3 controls are visible */}

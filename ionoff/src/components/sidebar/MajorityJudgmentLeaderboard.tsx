@@ -7,7 +7,7 @@
 
 import React, { useMemo } from 'react';
 import { ModelChip } from '../chat/ModelChip';
-import { MajorityJudgment, compareMajorityJudgments } from '../../services/majorityJudgmentService';
+import { MajorityJudgment, compareMajorityJudgments, getGradeDescription } from '../../services/majorityJudgmentService';
 
 interface ClusteredModel {
   modelId: string;
@@ -170,10 +170,10 @@ export const MajorityJudgmentLeaderboard: React.FC<MajorityJudgmentLeaderboardPr
           {title}
         </div>
       )}
-      <div className="px-3 space-y-0.5">
+      <ol className="px-3 space-y-0.5" aria-label={title || 'Leaderboard, best first'}>
         {visibleModels.map((model) => (
+          <li key={model.modelId}>
           <ModelChip
-            key={model.modelId}
             modelId={model.modelId}
             displayName={model.displayName}
             isActive={false}
@@ -188,8 +188,15 @@ export const MajorityJudgmentLeaderboard: React.FC<MajorityJudgmentLeaderboardPr
             showFullId={viewMode === 'model'}
             interactive={false}
           />
+          {/* The order and the color say it to the eye; this says it to everybody else. */}
+          {model.majorityJudgment && (
+            <span className="sr-only">
+              {`median grade ${model.majorityJudgment.medianGrade}, ${getGradeDescription(model.majorityJudgment.medianGrade)}`}
+            </span>
+          )}
+          </li>
       ))}
-      </div>
+      </ol>
     </div>
   );
 };

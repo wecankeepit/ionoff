@@ -27,6 +27,8 @@ export interface Options<Own = unknown, A extends Answer = Answer> {
   words?: Words;
   closed?: string;
   prompt?: string;
+  home?: boolean;
+  phone?: string;
   account?: BoxAccount | null;
   onEvent?: (kind: string, detail?: object) => void;
 }

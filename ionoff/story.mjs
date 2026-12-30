@@ -41,7 +41,9 @@ const PARTS = {
   coach: only('the coach'), published: only('published conversations'), voting: only('the voting'),
   'question-marks': only('the help for the controls'),
   windowshades: only('the folding away of top and bottom'), 'phone-layout': only('ionoff on a phone'),
-  architecture: only('the architecture'), changes: { in: 'page', at: 'wikiware-box .spot', side: 'after', name: 'the box at the bottom' }, 'opening-scene': only('the opening scene of its first months'),
+  architecture: only('the architecture'),
+  // The one mark that is there from the start. It shows and hides all the others.
+  changes: { in: 'page', at: 'wikiware-box .spot', side: 'after', name: 'the box at the bottom', control: true, corner: false }, 'opening-scene': only('the opening scene of its first months'),
 };
 
 const at = (path) => new URL(path, import.meta.url);

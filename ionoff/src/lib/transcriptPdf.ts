@@ -110,6 +110,7 @@ const FRAME_CSS = `
   .transcript th, .transcript td { border: 1px solid #d4d4d8; padding: 5px 8px; vertical-align: top; overflow-wrap: break-word; }
   .transcript th { background: #f4f4f5; }
   .transcript img { max-width: 100%; height: auto; }
+  .transcript details[open] { margin-bottom: 12px; }
   .transcript .animate-spin { display: none !important; }
   /* A prompt is white on black on the page. On paper that would be whole pages of ink. */
   .transcript .user-prompt { background: #e8eaed !important; color: #000 !important; max-width: 92% !important; }
@@ -134,6 +135,19 @@ export function dropControls(root: HTMLElement): void {
   });
   root.querySelectorAll('[data-transcript="skip"], script, style, textarea, input, select, svg, [role="tooltip"]')
     .forEach(element => element.remove());
+  root.querySelectorAll('details').forEach(panel => {
+    if (panel.open) {
+      // On the page it is a narrow column at the right. Paper has no scrolling, so it gets the full width.
+      const holder = panel.parentElement!;
+      holder.style.width = '100%';
+      holder.style.maxWidth = '100%';
+      return;
+    }
+    // A closed panel shows its line only, but the browser still gives places to the text inside
+    Array.from(panel.childNodes).forEach(child => {
+      if (child.nodeName !== 'SUMMARY') child.remove();
+    });
+  });
   root.querySelectorAll('button').forEach(button => {
     if (button.getAttribute('data-transcript') !== 'keep') button.remove();
   });
@@ -380,7 +394,7 @@ function readShapes(root: HTMLElement, fonts: Fonts): Shape[] {
     const style = view.getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden') return;
     const opacity = parentOpacity * parseFloat(style.opacity || '1');
-    const heading = inHeading || /^H[1-6]$/.test(element.tagName);
+    const heading = inHeading || /^(H[1-6]|TH)$/.test(element.tagName);
     const rects = Array.from(element.getClientRects()).map(box).filter(rect => rect.width > 0);
     const radius = parseFloat(style.borderTopLeftRadius) || 0;
 
@@ -589,8 +603,13 @@ export async function makeTranscript(messages: HTMLElement, info: TranscriptInfo
       });
     }
 
-    const pieces = shapes.filter(shape => shape.kind === 'text' || shape.kind === 'drawnText' || shape.kind === 'image') as
-      (Box & { heading?: boolean })[];
+    const pieces: (Box & { heading?: boolean })[] = [];
+    shapes.forEach(shape => {
+      if (shape.kind === 'text' || shape.kind === 'drawnText' || shape.kind === 'image') pieces.push(shape);
+      // Nor through the ground of an AI's name or the lines of a table's row, which are a little taller than the words
+      // in them. They are no text of their own, so they don't keep a heading at the foot of a page.
+      else if (shape.kind !== 'link' && shape.height > 6 && shape.height < 60) pieces.push({ ...shape, heading: true });
+    });
     const starts = pageStarts(pieces, PAGE_PIXELS, PAGE_PIXELS);
     const color = (value: Rgba): Color => lib.rgb(value.r, value.g, value.b);
     const drawn = new Map<string, Promise<PDFImage>>();

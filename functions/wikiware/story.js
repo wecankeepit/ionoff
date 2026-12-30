@@ -4,9 +4,12 @@
  *
  * The passages are one list in the site's repository, annotations.json, in the order things happened:
  *
- *   [{ "id": "…", "date": "2026-02-01", "subject": "human" or "agent", "text": "…",
+ *   [{ "id": "…", "date": "2026-02-01", "subject": "human", "ai", "human or ai" or "agent", "text": "…",
  *      "about": [{ "part": "prompt-box" }, { "entry": "3fa1c0" }, { "section": "work-history" }, { "project": true }],
  *      "approximate": true }]
+ *
+ * The subject is who the prose is about: "human", "ai" or "human or ai" for whoever asked, as far as what was asked shows it, and
+ * "agent" for what the nightly maintainer did of itself. The prose says it too, and nothing else depends on it.
  *
  * A target may also hold "code", the path of a file that the site publishes. `id`, `date`, `subject` and `approximate`
  * stay in the repository: they are for whoever writes the list. Readers get the prose in its order and no dates.
@@ -14,10 +17,12 @@
  * Which part is where on the page is the site's to say, as { "prompt-box": { in: 'box', at: '#chatForm', side: 'beside', name: 'the prompt box' } }:
  * `in` names the document (a site of one document uses one name), `side` is 'beside', 'before' or 'after' the words. A part that
  * nobody can see, such as the build, has only a name: the panel leads to it from the whole story. `whole: true` marks the part whose
- * question mark opens all of it. It moves to the window's upper right corner when its part is gone, unless the site says `corner: false`
- * because something else is there. Where `at` fits several elements, the mark sits beside the first that can be seen.
+ * question mark opens all of it. `control: true` marks the place beside the wikiware box: its question mark is the only one at first, and
+ * shows and hides the others. Every site with marks has one. It opens no passages; the whole story leads to those about the box. Either of
+ * the two moves to the window's upper right corner when its part is gone, unless the site says `corner: false` because something else is
+ * there, or because the part can't go. Where `at` fits several elements, the mark sits beside the first that can be seen.
  */
-const KEYS = ['id', 'date', 'subject', 'text', 'about', 'approximate'];
+const KEYS = ['id', 'date', 'subject', 'text', 'about', 'approximate'], SUBJECTS = ['human', 'ai', 'human or ai', 'agent'];
 
 /** A target's part on the page, or null when it has none. */
 function placeOf(target, parts) {
@@ -41,9 +46,10 @@ function readStory(text, parts, files = [], note = '') {
     const places = [], passages = [], warnings = [], ids = new Set();
     const numberOf = (place) => {
         const known = places.findIndex((p) => (place.at ? p.in === place.in && p.at === place.at : !p.at && p.name === place.name));
-        return known >= 0 ? known : places.push({ ...(place.at ? { in: place.in, at: place.at, side: place.side || 'beside' } : {}), name: place.name || 'this', ...(place.whole ? { whole: true } : {}), ...(place.corner === false ? { corner: false } : {}) }) - 1;
+        return known >= 0 ? known : places.push({ ...(place.at ? { in: place.in, at: place.at, side: place.side || 'beside' } : {}), name: place.name || 'this', ...(place.whole ? { whole: true } : {}), ...(place.control ? { control: true } : {}), ...(place.corner === false ? { corner: false } : {}) }) - 1;
     };
-    for (const part of Object.values(parts)) if (part && part.whole) numberOf(part);
+    for (const part of Object.values(parts)) if (part && (part.whole || part.control)) numberOf(part);
+    if (!places.some((p) => p.control)) throw new Error('no part has `control: true`, so nothing would show the question marks');
     let last = '';
     for (const [i, item] of list.entries()) {
         const fault = (what) => { throw new Error(`annotations.json, passage ${i + 1}: ${what}`); };
@@ -57,7 +63,7 @@ function readStory(text, parts, files = [], note = '') {
         const day = item.date.slice(0, 10), before = last.slice(0, 10);
         if (last && (day < before || (day === before && item.date.length > 10 && last.length > 10 && when < Date.parse(last)))) fault('it is older than the one before it');
         last = item.date;
-        if (!['human', 'agent'].includes(item.subject)) fault('its subject is neither "human" nor "agent"');
+        if (!SUBJECTS.includes(item.subject)) fault(`its subject is none of ${SUBJECTS.map((s) => `"${s}"`).join(', ')}`);
         if (typeof item.text !== 'string' || !item.text.trim()) fault('it has no text');
         if (!Array.isArray(item.about) || !item.about.length) fault('it is about nothing');
         const at = new Set(), code = new Set();
