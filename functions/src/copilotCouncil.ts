@@ -10,6 +10,7 @@
 import * as logger from "firebase-functions/logger";
 import {plainGrades} from "./accounting/payer";
 import {Answer, Asked, CouncilRecord, forgottenAt, Grades, LETTERS, runDoc, stopped} from "./councilRecord";
+import {noteGraded} from "./finalAnswer";
 import {asPrompt} from "./freeCouncil";
 import {knownNow} from "./freeWeb";
 /* eslint-disable @typescript-eslint/no-var-requires */
@@ -186,6 +187,7 @@ export async function askCopilot(o: Asked & {token: string}): Promise<"answered"
     // Before the go-ahead: from then on the page may ask for the combined answer at any moment
     await runDoc(o.conversationId, o.promptId).set({copilot: true, expireAt: forgottenAt()});
     await record.finish(given);
+    if (kept.length > 1) await noteGraded(o.conversationId, o.promptId);
     const best = bestOf(kept, given);
     const text = await asker(seats.get(best.seat) as string, WAIT_MS.combined)(combiningPrompt(talk, kept)).then((said) => said.text, (error: Error) => {
       logger.warn("copilotCouncil: no combined answer", {model: best.model, error: error.message});
@@ -194,6 +196,7 @@ export async function askCopilot(o: Asked & {token: string}): Promise<"answered"
     await runDoc(o.conversationId, o.promptId).update({written: {text, model: best.model}});
   } else {
     await record.finish(given);
+    if (kept.length > 1) await noteGraded(o.conversationId, o.promptId);
   }
   logger.info("copilotCouncil: done", {conversationId: o.conversationId, answers: kept.length, graders: given.size, ms: Date.now() - began});
   return "answered";

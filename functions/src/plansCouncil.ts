@@ -14,6 +14,7 @@ import * as admin from "firebase-admin";
 import * as logger from "firebase-functions/logger";
 import {openRouterId} from "./copilotCouncil";
 import {Asked, CouncilRecord, forgottenAt, Grades, LETTERS, runDoc, stopped} from "./councilRecord";
+import {noteGraded} from "./finalAnswer";
 import {asPrompt} from "./freeCouncil";
 import {clock} from "./freeWeb";
 
@@ -147,6 +148,7 @@ export async function askPlans(o: Asked, way = PLANS): Promise<"answered" | "can
   const given: Grades = new Map();
   for (const {by, of, grade} of said?.grades || []) given.set(by, (given.get(by) || new Map<string, string>()).set(of, grade));
   await record.finish(given);
+  if (kept.length > 1) await noteGraded(o.conversationId, o.promptId);
   logger.info("plansCouncil: done", {conversationId: o.conversationId, answers: kept.length, graders: given.size, ms: Date.now() - began});
   return "answered";
 }

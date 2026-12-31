@@ -165,6 +165,10 @@ function visitRecorder(send) {
   const MOST_STEPS = 150;
   const id = [...crypto.getRandomValues(new Uint8Array(10))].map((n) => n.toString(16).padStart(2, '0')).join('');   // of this visit, never kept in the browser
   const began = Date.now();
+  // A tab that only comes back on screen is no visit: what it adds waits until the person does something in it again.
+  let back = false;
+  const acted = (e) => { if (e.isTrusted || e.type === 'wikiware-asked') back = false; };
+  ['pointerdown', 'click', 'wheel', 'touchmove', 'keydown', 'wikiware-asked'].forEach((s) => window.addEventListener(s, acted, { capture: true, passive: true }));
   let here = false, first = true, since = document.visibilityState === 'visible' ? began : 0, steps = 0, due = null, part = {};
   const none = () => ({ seconds: 0, depth: 0, clicks: 0, undo: 0, reset: 0, steps: [], sketches: [] });
   part = none();
@@ -175,6 +179,7 @@ function visitRecorder(send) {
     due = null;
     if (since) { part.seconds += Math.round((Date.now() - since) / 1000); since = leaving ? 0 : Date.now(); }
     if (!here || navigator.webdriver) return;   // no person yet, or a browser run by a program
+    if (back && !first) return;
     if (!first && !part.seconds && !part.clicks && !part.steps.length && !part.sketches.length && !part.undo && !part.reset) return;
     if (leaving) part.sketches = [];   // a request sent while leaving may hold only 64 KB
     const start = first ? { first: true, view: { w: innerWidth, h: innerHeight, dpr: Math.round(devicePixelRatio * 100) / 100, touch: matchMedia('(pointer: coarse)').matches, dark: matchMedia('(prefers-color-scheme: dark)').matches, from: from() } } : { first: false };
@@ -183,12 +188,13 @@ function visitRecorder(send) {
     part = none();
   }
   const step = (...s) => { if (steps++ < MOST_STEPS) part.steps.push([Date.now() - began, ...s]); };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') since = Date.now(); else flush(true); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { since = Date.now(); back = true; } else flush(true); });
   window.addEventListener('pagehide', () => flush(true));
   return {
     /** A message from visitWatch in the window called `where`. */
     take(where, m) {
       if (m.person) here = true;
+      if (m.click || (where !== 'page' && Number.isInteger(m.scroll))) back = false;   // done in a frame, where the page can't see it
       if (Number.isInteger(m.scroll)) { part.depth = Math.max(part.depth, Number(m.seen) || 0); step('scroll', where, m.scroll); }
       if (Array.isArray(m.click)) { part.clicks += 1; step('click', where, ...m.click.slice(0, 4)); }
       if (m.sketch && part.sketches.length < 4) { part.sketches.push({ where, t: Date.now() - began, ...m.sketch }); if (!due) due = setTimeout(() => flush(false), 1500); }

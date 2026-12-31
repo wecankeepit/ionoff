@@ -89,19 +89,30 @@ async function add(raw, { agent = "", db = () => admin.firestore(), values = adm
     return true;
 }
 
-/** Tells a list of projects that a person was just here: the project's name and the time, nothing else. At most every ten
-    minutes. The list knows this server by Google's own token for it, so there is no key to keep. */
-async function report(to, { call = fetch, now = Date.now() } = {}) {
+const DAYS_TOLD = 60;
+
+/** Visits a day, for the last days: { "2026-12-30": [visits, those on a phone or tablet] }. Sums only. */
+async function daySums({ db = () => admin.firestore(), values = admin.firestore, now = Date.now() } = {}) {
+    const from = new Date(now - DAYS_TOLD * 86_400_000).toISOString().slice(0, 10);
+    const { docs } = await db().collection("wikiwareDays").where(values.FieldPath.documentId(), ">=", from).get();
+    return Object.fromEntries(docs.map((d) => [d.id, d.data()]).filter(([, d]) => d.visits > 0).map(([day, d]) => [day, [d.visits, d.phones || 0]]));
+}
+
+/** Tells a list of projects that a person was just here: the project's name, the time and how many visits each day had, nothing
+    else. At most every ten minutes, so the sums there can be a little behind. The list knows this server by Google's own token
+    for it, so there is no key to keep. */
+async function report(to, { call = fetch, now = Date.now(), sums = daySums } = {}) {
     if (!to || now - told < 600_000) return false;
     told = now;
+    const days = await sums({ now }).catch((err) => { console.warn("visit sums not read:", err.message); });
     const token = await call(`http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${encodeURIComponent(to.address)}`,
         { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(3000) });
     if (!token.ok) throw new Error(`no token (${token.status})`);
     const res = await call(to.address, { method: "POST", signal: AbortSignal.timeout(5000),
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await token.text()}` },
-        body: JSON.stringify({ project: to.project, at: new Date(now).toISOString() }) });
+        body: JSON.stringify({ project: to.project, at: new Date(now).toISOString(), ...(days ? { days } : {}) }) });
     if (!res.ok) throw new Error(`answered ${res.status}`);
     return true;
 }
 
-module.exports = { add, clean, report };
+module.exports = { add, clean, daySums, report };

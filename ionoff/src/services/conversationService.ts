@@ -365,36 +365,13 @@ export class ConversationService {
       orderBy('lastUpdatedAt', 'desc')
     );
     
-    // Subscribe to batch test conversations
-    const batchQuery = query(
-      conversationsRef,
-      where('userId', '==', 'batch-test-system'),
-      where('active', '!=', false),
-      orderBy('active', 'desc'),
-      orderBy('createdAt', 'desc')
-    );
-    
-    // Store both result sets
-    let userConversations: Conversation[] = [];
-    let batchConversations: Conversation[] = [];
-    
-    const mergeAndCallback = () => {
-      // Merge and sort by lastUpdatedAt (user convos) or createdAt (batch convos)
-      const merged = [...userConversations, ...batchConversations].sort((a, b) => {
-        const aTime = a.lastUpdatedAt || a.createdAt;
-        const bTime = b.lastUpdatedAt || b.createdAt;
-        return bTime.getTime() - aTime.getTime();
-      });
-      callback(merged);
-    };
-    
     let isUnsubscribed = false;
     
     // Subscribe to user conversations
     const unsubscribeUser = onSnapshot(userQuery, (querySnapshot: QuerySnapshot<DocumentData>) => {
       if (isUnsubscribed) return;
       try {
-        userConversations = querySnapshot.docs.map(doc => {
+        const conversations = querySnapshot.docs.map(doc => {
           const data = doc.data();
           return {
             id: doc.id,
@@ -403,7 +380,7 @@ export class ConversationService {
             lastUpdatedAt: data.lastUpdatedAt?.toDate() || new Date()
           };
         }) as Conversation[];
-        mergeAndCallback();
+        callback(conversations.sort((a, b) => b.lastUpdatedAt.getTime() - a.lastUpdatedAt.getTime()));
       } catch (error) {
         // Silently handle internal assertion errors - they're often non-fatal
         if (error instanceof Error && error.message.includes('INTERNAL ASSERTION')) {
@@ -421,42 +398,9 @@ export class ConversationService {
       }
     });
     
-    // Subscribe to batch test conversations
-    const unsubscribeBatch = onSnapshot(batchQuery, (querySnapshot: QuerySnapshot<DocumentData>) => {
-      if (isUnsubscribed) return;
-      try {
-        batchConversations = querySnapshot.docs.map(doc => {
-          const data = doc.data();
-          return {
-            id: doc.id,
-            ...data,
-            createdAt: data.createdAt?.toDate() || new Date(),
-            lastUpdatedAt: data.lastUpdatedAt?.toDate() || new Date()
-          };
-        }) as Conversation[];
-        mergeAndCallback();
-      } catch (error) {
-        // Silently handle internal assertion errors - they're often non-fatal
-        if (error instanceof Error && error.message.includes('INTERNAL ASSERTION')) {
-          console.warn('Firestore internal assertion (non-fatal):', error.message);
-        } else {
-          console.error('Error in batch conversations listener callback:', error);
-        }
-      }
-    }, (error) => {
-      // Silently handle internal assertion errors - they're often non-fatal
-      if (error instanceof Error && error.message.includes('INTERNAL ASSERTION')) {
-        console.warn('Firestore internal assertion (non-fatal):', error.message);
-      } else {
-        console.error('Error listening to batch test conversations:', error);
-      }
-    });
-    
-    // Return combined unsubscribe function
     return () => {
       isUnsubscribed = true;
       unsubscribeUser();
-      unsubscribeBatch();
     };
   }
 

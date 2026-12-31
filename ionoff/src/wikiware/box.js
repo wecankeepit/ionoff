@@ -7,7 +7,7 @@
  * fold into a small bubble over the row for who wants to see the page alone. A change of looks applies at once, in that visitor's
  * browser only, and can be undone. Its colors and letters are the page's own, so it fits any site, light or dark.
  *
- * It needs look.js and pictures.js beside it and nothing else. Everything about one project comes in through mount():
+ * It needs look.js, pictures.js and tally.js beside it and nothing else. Everything about one project comes in through mount():
  *
  *   mount({
  *     name: 'example',                 // under which this browser keeps the changes
@@ -29,6 +29,8 @@
  *     home: false,                     // optional: the label says only "wikiware", without the name of the place that looks after the site
  *     phone: '',                       // optional: the number in the small line of the open box; '' leaves the line out. A copy of a site run by somebody else leaves it out
  *     account: { line, act, changed }, // optional: which AI answers. line: { text, button }, act(typed) for the button; changed is set here
+ *     code: 'https://github.com/...',  // optional: the public code, for "clone to elsewhere" beside the account; '' leaves that out. A function when it changes: call account.changed() then.
+ *                                      // Left out, it is looked up by the site's address (tally.js)
  *     onEvent: (kind, detail) => {},   // optional: for the visit record
  *   })
  *
@@ -50,12 +52,15 @@
  */
 import { safeRules, lineOf, outline, measure, lost, inkOf, wordsOf, lettersOf, inksFor, reaches, narrow, looks, meant, besides, faces, changedIn, groundOf } from './look.js';
 import { CREDIT, safePictures, pictureKeeper } from './pictures.js';
+import { tally, ours, codeAt, PRIVACY } from './tally.js';
 
 const FILES = 4, FILE_CHARS = 60_000, KEPT = 40, LOW = 600;   // LOW: a window this low has no room for the page beside the open box
 
 // The label in Special Elite (Apache License 2.0), as outlines, so that no page has to load the font. It stands before what the row and the empty field say.
 const LETTERS = '<path fill="#ffe119" stroke="#ffe119" d="M97 55l-1 2-6 4-3 3-3 21-2 2 1 2-1 9-5 3-4-2-3-7 0-7-2-6-2-9-1-1-7 3 4 1 1 4-4 14 1 3-2 5-3 2-6-1-2-7 1-3-4-5 0-10-5-15-5 2-3-5 1-3 4-2 14 1 4 2-1 3-4 2-1 3 3 17 1 2 3-2 0-6 2-5 1-7-3-5 2-3 10-2 9 1 13-2 6 1zM70 56l-1-1-1 2zM81 62l-7-4-2 2 0 11 4 9 2-1 1-2zM131 39l-2 5-3 3-7-1-3-3 0-6 5-4 3 0 3 1zM155 98l-1 3-3 1-7-2-2-3-2 0-14 4-6 0-9 3-5-1-4-5 1-2 5-1 13 0 4-1 0-29-1-3-3-2-9 2-9-2-1-2 1-3 2-1 11-1 10 1 4 1 2 5 0 4-2 2 3 5 1 20 2 2 10-1 8 4z"/><path fill="#3cb44b" stroke="#3cb44b" d="M215 98l-2 3-3 1-5 0-2-1-5 2-9-3-1-1 0-4 4 0-3-1 1-3 0-4-5-7-3-1-7 6-2 6 2 2 4 0 3 3 0 2-2 0 0 1-11 2-8 0-3-2-2-3 1-2 3 0 6-5 1-14-1-33-2-2-8-2 0-3 1-2 6-1 9 2 1 39 3 0 12-11-1-7 1-1 0-1 5 0 5-1 6 0 5 0 3 1 0 5-7 2-4 0-4 1-7 7-2 6 11 14 2 5 11 0zM250 39l-2 5-3 3-7-1-4-3 1-6 5-4 3 0 3 1zM274 98l-2 3-2 1-7-2-2-3-2 0-14 4-6 0-9 3-5-1-4-5 1-2 5-1 13 0 4-1 0-29-1-3-3-2-9 2-9-2-2-2 1-3 3-1 11-1 10 1 4 1 2 5 0 4-2 2 3 5 1 20 2 2 10-1 8 4z"/><path fill="#fabed4" stroke="#fabed4" d="M341 55l-1 2-7 4-2 3-3 21-3 2 2 2-2 9-4 3-5-2-2-7-1-7-2-6-1-9-1-1-7 3 3 1 2 4-4 14 0 3-2 5-3 2-5-1-2-7 0-3-3-5-1-10-4-15-6 2-3-5 2-3 3-2 14 1 5 2-1 3-4 2-2 3 3 17 2 2 2-2 1-6 2-5 0-7-2-5 1-3 11-2 9 1 12-2 7 1zM313 56l-1-1 0 2zM325 62l-7-4-3 2 0 11 5 9 1-1 1-2zM398 91l-2 6-7 3-3-1-6-3-3 2-11 2-9 0-3-1 0-1-2 1-2-1-5-8 1-6 4-7 6-4 2 1 9 0 4-2 8-2 2-3-1-4-3-3-3-3-3 0-6 0-2 2-1 7-2 3-4 1-4-1-3-6 3-9 11-4 5 0 8 1 6 3 3 4 2 6 0 15 2 15 2 0 3-4 3 0zM381 79l-1-4-7 3-14 2-6 5 0 5 2 2 6 2 6 1 6-1 3-2 4-5zM455 64l-3 6-8 0-3-4 0-7-4 0-3 2-3 3-5 3-4 9 1 14 2 3 8 0 0 3 2-1 1 1-1 3-6-1-2 1 1 2-2 0-8 0-4 0-2-1-7 1-4-1 0-2 3-3 6 0 4-3 1-2 1-8-2-21-2-2-5 1-4-1-2-3 2-3 15-1 2 1 2 4 2 1 9-5 10-2 4 1 4 3zM506 90l-1 3-4 4-10 4-9 1-5-1-8-5-5-7-4-11 1-11 4-8 4-5 12-4 6 0 9 4 6 5 2 5 2 3-1 9-3 2-10-1-19 1-5 2 0 3 6 7 7 4 9 1 10-8 6 0zM499 70l-2-8-1 0-8-3-5-2-6 2-7 4-2 5 2 3 7 1 18 0z"/>', AT = '<path fill="#fff" stroke="#fff" d="M572 84l-2 6-6 6-7 4-7 0-2 1-16-3-9-7-7-14 0-15 2-12 7-9 6-5 9-3 8 0 8 2 10 9 4 7 1 7 0 11-3 7-4 5-10 4-3-2-3-2-5 3-9-1-2-1-3-4-1-10 5-13 5-5 4-1 4 0 4 1 4 2 3-2 3 2-6 20-1 5 1 2 4-1 5-4 2-4 0-5-2-14-3-6-3-2-7-4-7 0-4 0-7 4-7 10-3 14 1 8 3 8 5 8 5 3 13 2 11-4 3-2 6-8 3 0zM551 61l-2-8-4 0-4 3-3 6-2 8 1 7 4 1 4-2 4-7zM645 56l-1 3-7 3-2 3-4 21-2 2 2 2-2 9-4 3-5-2-2-7-1-7-2-5-1-10-2-1-6 3 3 1 1 4-4 14 1 3-2 5-3 2-5-1-2-7 0-3-3-5-1-10-4-15-6 2-2-2-1-3 2-3 3-2 14 1 4 3-1 2-4 3-1 3 3 16 2 2 2-2 1-6 2-5 0-7-2-6 1-1 11-3 9 1 12-2 7 1zM628 63l-6-4-3 2 0 12 5 8 2-4zM695 91l-1 3-4 4-9 4-10 1-5-1-6-4-5-4-3-4-3-10 1-11 4-9 4-4 11-4 8-1 8 4 6 5 2 6 2 2-1 9-3 3-9-1-19 0-6 2 1 3 4 7 8 4 9 1 10-7 6 0zM688 71l-1-8-2 1-7-4-5-1-3 0-11 6-2 5 2 2 8 1 18 0zM750 91l-4 5-6 3-1 2-7 2-10-1-3-3-2 0-3-1-6-6-4-10 0-8 2-1-1-4 3-9 2-1 3 1-2-3 4-3 6-1 0-1 2-1 12 1 3 1 1 0 6 3 0 1 4 5 1 4-1 5-3 3-7 0-4-7-1-5-1-1-9 0-1-1-5 3-6 8 2 11 0 5 3 4 2 1 1 3 2-1 3 2 11-5 6-6 4 0-2 2 4 1zM811 92l-2 6-6 3-4-1-6-3-4 2-11 2-8 0-3 0 0-2-2 1-2-1-5-8 1-6 3-7 7-4 2 1 10 0 3-2 7-2 3-4-2-5-5-3-3-1-5 0-4 3 0 6-1 2-4 2-5 0-3-7 3-9 16-4 8 1 6 3 3 5 2 5 0 15 2 15 2-1 3-3 3 0zM795 80l-2-4-7 3-14 2-5 5-2 4 3 3 5 2 7 1 6-1 4-2 3-5zM872 100l-1 2-14 1-8-1-1-1-2-4 5-2 6 0-1-14 1-11-2-7-6-2-7 1-5 4-2 3-1 0-3 6 0 5-1 3 2 4 0 5 1 2 7 3-1 5-11 1-12-2-1-3 1-2 6-2 2-2 1-17-2-11-7-4-2-2 1-4 5-1 8 1 2 1 2 7 7-7 5-3 9 0 5 2 4 6 2 8-1 12 1 9-1 3 3 3 4 0zM830 80l-1-3-3 1 1 2 3 1zM934 99l-1 3-4 1-4 0-2-1-5 2-9-3-1-2 0-3 3 0-2-1 1-3 0-4-5-6-3-2-7 6-2 6 2 2 3 0 4 5-2 0-1 1-11 2-8 0-2-1-2-3 1-3 2-1 1 1 4-3 2-4 1-28-2-4 1-13-3-2-7-2 0-2 1-3 5-1 9 3 2 38 3 0 11-11-1-7 1 0 1-2 5 0 5-1 6 1 5-1 2 1 1 5-6 2-6 0-3 2-8 7-1 5 11 14 2 5 11 0zM987 91l-1 3-5 4-9 4-9 1-6-1-6-4-4-4-3-4-3-10 0-11 4-9 4-4 12-4 7-1 9 4 5 5 2 6 2 2 0 9-4 3-9-1-19 0-5 2 0 3 5 7 7 4 9 1 11-7 5 0zM979 71l-1-8-1 1-8-4-5-1-3 0-10 6-2 5 2 2 7 1 18 0zM1041 91l-1 3-4 4-9 4-10 1-6-1-6-4-4-4-3-4-3-10 1-11 4-9 4-4 11-4 8-1 8 4 6 5 2 6 2 2-1 9-3 3-9-1-19 0-6 2 1 3 4 7 8 4 9 1 10-7 6 0zM1034 71l-1-8-2 1-8-4-5-1-2 0-11 6-2 5 2 2 8 1 18 0zM1100 77l-2 12-2 5-8 7-3 2-6 0-2 1-11-4-3 1-1 7-1 0 2 7 1 2 7 1 1 2-1 2-19 1-5-2 1-2 9-3 1-23-1-14 1-3-1-3 0-8-2-3-9-3 0-1 1-1 4-2 4 1 4-1 6 4 15-5 6 2 6 2 4 4 1 4 1 2 0 3zM1094 79l0-5-5-9-7-4-6 0-4-1 0 1-6 5-1 3-1 7 0 13 7 7 12 2 6-5 2-3zM1137 40l-1 5-4 3-5-1-5-3 1-6 4-4 6 1 4 2zM1161 99l-1 3-3 1-6-2-4-3-14 4-9 0-2 2-6 1-4-1-4-5 2-2 4-1 14 0 3-1 1-29-1-3-3-2-9 2-9-2-2-1 1-3 2-2 11-1 10 1 4 2 3 4 0 3-2 4 3 4 0 17 1 4 2 1 10-1 8 4zM1210 84l-3 13-3 3-4 2-15 2-5-3-1-5-3-2-3-9 3-22-9-2-6-5 2-2 11-4 1-13 4-5 2 0 2 2 1 9-1 4 2 4 16 1 4 2 1 1-1 2-2 1-15 1-4 4 0 4 0 14 4 10 4 3 5-2 2-2 0-5 6-4 4 0z"/>';
 const brand = (home) => `<svg class="brand" viewBox="0 0 ${home ? 1242 : 540} 150" aria-hidden="true"><rect width="${home ? 1242 : 540}" height="150" rx="12"/>${LETTERS}${home ? AT : ''}</svg>`;
+/** What any coding agent understands. */
+const cloneLine = (url) => `Clone ${url} and help me run it`;
 // Rings a person.
 const PHONE = '443.529.9466';
 
@@ -94,7 +99,9 @@ const STYLE = (home) => `
   textarea{display:block;width:100%;height:52px;max-height:132px;resize:none;border:0;outline:0;padding:4px 8px;background:none;color:inherit;font-size:16px;line-height:22px}
   textarea::placeholder{color:var(--soft);opacity:1}
   .ps{margin:2px 8px 4px;color:var(--soft);font-size:12.5px;line-height:1.35}
-  .ps a{color:inherit;white-space:nowrap}
+  .ps span{white-space:nowrap}
+  /* some phones make a link of any telephone number by themselves: here it stays plain text */
+  .ps a{color:inherit!important;text-decoration:none!important;pointer-events:none}
   .tools{display:flex;align-items:center;gap:4px;margin-top:2px;flex-wrap:wrap}
   .tools>button{height:36px;min-width:36px;border-radius:18px;display:inline-flex;align-items:center;justify-content:center;gap:6px;color:var(--soft);font-size:14px}
   .tools>button:hover:not(:disabled),.point.on{color:var(--ink);background:var(--tint)}
@@ -106,7 +113,11 @@ const STYLE = (home) => `
   .foot p{margin:0}
   .foot .say{color:var(--ink);font-size:14px;flex-basis:100%}
   .foot button{text-decoration:underline;color:var(--ink);padding:5px 0}
+  .foot .clone{color:inherit;text-decoration:none}
+  .foot .clone:hover{color:var(--ink)}
+  .clone svg{width:13px;height:13px;margin-left:5px;vertical-align:-2px}
   .note{flex-basis:100%;font-size:12px}
+  .note a{color:inherit}
   .aim{display:flex;align-items:center;justify-content:space-between;height:34px;font-weight:600}
   .aim button{height:44px;padding:0 10px;text-decoration:underline}
   .frame{position:fixed;left:0;top:0;border:3px solid var(--ink);outline:2px solid var(--bg);border-radius:6px;pointer-events:none}
@@ -136,6 +147,7 @@ const icon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d.split('|').
 const UP = icon('m18 15-6-6-6 6'), DOWN = icon('m6 9 6 6 6-6'), SEND = icon('M12 19V5|m5 12 7-7 7 7');
 const CLIP = icon('m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48');
 const BUBBLE = icon('M7.9 20A9 9 0 1 0 4 16.1L2 22Z');
+const COPY = icon('M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z|M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2'), CHECK = icon('M20 6 9 17l-5-5');
 const AIM = icon('M12 2v5|M12 17v5|M2 12h5|M17 12h5|M12 12h.01');
 
 const make = (tag, props = {}, ...kids) => { const el = Object.assign(document.createElement(tag), props); el.append(...kids); return el; };
@@ -173,7 +185,7 @@ function rich(text) {
 
 function mount(options) {
   const { name, site = location.hostname.replace(/^www\./, ''), ask, protect = [], room = 'page', answers = room === 'site' ? 'box' : 'page', attach = false, mark = false, suggestions = [], own = null, promptBox, looksLikeWish, note, words = 'controls', closed = '',
-    prompt = `Ask anything, provide feedback, and/or improve ${site} immediately by sharing your thoughts.`, home = true, phone = PHONE, account = null, onEvent = () => {} } = options;
+    prompt = `Ask anything, provide feedback, and/or improve ${site} immediately by sharing your thoughts.`, home = true, phone = PHONE, account = null, code = codeAt(location.hostname), onEvent = () => {} } = options;
   const key = `wikiware:${name}`;
   const read = (store, at) => { try { return JSON.parse(store.getItem(at)) || {}; } catch { return {}; } };
   const list = (x) => (Array.isArray(x) ? x : []).filter((c) => c && typeof c === 'object');
@@ -199,12 +211,12 @@ function mount(options) {
       <div class="open" hidden>
         <div class="chips"></div>
         <form><textarea id="wish" dir="auto" maxlength="4000"></textarea>${brand(home)}
-          <p class="ps" hidden>Or if you prefer talking with a human, this number rings a phone in Baltimore the old-fashioned way: <a></a></p>
+          <p class="ps" hidden>Or if you prefer talking with a human, this number rings a phone in Baltimore the old-fashioned way: <span></span></p>
           <div class="tools"><button type="button" class="clip" aria-label="Attach files" title="Attach files" hidden>${CLIP}</button><input type="file" multiple hidden>
             <button type="button" class="point" title="Point at a part of the page">${AIM}<span>Point at it</span></button>
             <div class="files"></div><button type="button" class="fold" aria-label="Fold into one row" title="Fold into one row">${DOWN}</button><button class="go" aria-label="Send" title="Send" disabled>${SEND}</button></div></form>
         <div class="foot"><p class="say" role="status" hidden></p>
-          <p class="account" hidden><span></span> <button type="button" class="which"></button></p>
+          <p class="account" hidden><span></span> <button type="button" class="which"></button><span class="or" hidden> or <button type="button" class="clone">clone to elsewhere${COPY}</button></span></p>
           <button type="button" class="see" hidden>Show me</button><button type="button" class="undo" hidden>Undo</button><button type="button" class="reset" hidden>Original</button>
           <p class="note" hidden></p></div>
       </div>
@@ -219,8 +231,10 @@ function mount(options) {
   const seen = seat.shadowRoot.querySelector('.talk'), bubble = $('.bubble');
   const row = $('.row'), box = $('.open'), aim = $('.aim'), wish = $('textarea'), say = $('.say'), go = $('.go');
   row.setAttribute('aria-label', prompt); wish.placeholder = prompt; wish.setAttribute('aria-label', prompt);
-  if (phone) Object.assign($('.ps a'), { href: `tel:+1${phone.replace(/\D/g, '')}`, textContent: phone });
-  if (note) { $('.note').textContent = note; $('.note').hidden = false; }
+  $('.ps span').textContent = phone;
+  const about = ours() && make('a', { href: PRIVACY, target: '_blank', rel: 'noopener', textContent: 'Privacy' });
+  if (note || about) { $('.note').append(...[note, note && about && ' ', about].filter(Boolean)); $('.note').hidden = false; }
+  tally();
   const paint = document.createElement('style');
   paint.dataset.wikiware = name;
   document.head.append(paint);
@@ -584,9 +598,20 @@ function mount(options) {
     if (!account) return;
     const { text, button } = account.line;
     $('.account').hidden = !text; $('.account span').textContent = text;
+    const url = codeNow(); $('.or').hidden = !url; $('.clone').title = url && `Copy: ${cloneLine(url)}`;
     $('.which').textContent = button || ''; $('.which').hidden = !button;
     $('.which').disabled = busy || !!account.line.busy;
   }
+  const codeNow = () => String((typeof code === 'function' ? code() : code) || '');
+  let copied = 0;
+  $('.clone').addEventListener('click', async () => {
+    const line = cloneLine(codeNow());
+    try { await navigator.clipboard.writeText(line); } catch { tell(line); return; }   // no access to the clipboard: the line itself, to copy by hand
+    const mark = (svg) => { $('.clone svg').outerHTML = svg; };
+    clearTimeout(copied); mark(CHECK); tell('Copied. Paste it into any coding agent.');
+    copied = setTimeout(() => { mark(COPY); if (say.textContent.startsWith('Copied. Paste')) tell(''); }, 4000);
+    onEvent('cloned');
+  });
   if (account) { account.changed = drawAccount; $('.which').addEventListener('click', () => account.act(wish.value)); }
 
   // ---- Pointing at a part of the page -----------------------------------

@@ -2064,28 +2064,6 @@ export const useConversation = (user: User | null) => {
     }
   }, [currentConversationId, messages]);
 
-  // Admin: Add conversations from external source (e.g., from all users)
-  const addExternalConversations = useCallback((externalConversations: Conversation[]) => {
-    setConversations((prevConversations) => {
-      // Merge with existing conversations (no duplicates)
-      const existingIds = new Set(prevConversations.map(c => c.id));
-      const newConversations = externalConversations.filter(c => !existingIds.has(c.id));
-      
-      if (newConversations.length === 0) {
-        console.log('ℹ️ No new conversations to add (all already in history)');
-        return prevConversations;
-      }
-      
-      console.log(`📝 Adding ${newConversations.length} external conversations to history`);
-      
-      // Combine and sort by lastUpdatedAt (most recent first)
-      const combined = [...prevConversations, ...newConversations];
-      combined.sort((a, b) => b.lastUpdatedAt.getTime() - a.lastUpdatedAt.getTime());
-      
-      return combined;
-    });
-  }, []);
-
   // Published conversations feature
   const publishCurrentConversation = useCallback(async (conversationId?: string) => {
     const targetId = conversationId || currentConversationId;
@@ -2208,8 +2186,6 @@ export const useConversation = (user: User | null) => {
     localGradeState,
     gradeProcessor, // NEW: Expose processor for matrix generation
     pendingConversationId,
-    // Admin: Add external conversations
-    addExternalConversations,
     // +Human feature
     assignStarGrade,
     deleteStarGrade, // NEW: Delete star rating

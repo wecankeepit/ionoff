@@ -47,8 +47,7 @@
     "test:batch": "playwright test first-batch-test.spec.ts --reporter=list,json",
     "test:headed": "playwright test --headed",
     "test:debug": "playwright test --debug",
-    "test:report": "playwright show-report",
-    "toggle-prod-mode": "node scripts/toggleProdMode.js"
+    "test:report": "playwright show-report"
   },
   "eslintConfig": {
     "extends": [

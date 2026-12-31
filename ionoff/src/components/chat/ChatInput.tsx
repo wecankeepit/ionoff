@@ -40,15 +40,6 @@ interface ChatInputProps {
   setToolsExpanded: (value: boolean) => void;
   // Target count for conditional button visibility
   targetCount?: number;
-  // Admin feature
-  showAdminInput?: boolean;
-  setShowAdminInput?: (value: boolean) => void;
-  adminConversationCount?: string;
-  setAdminConversationCount?: (value: string) => void;
-  onLoadAdminConversations?: (count: number) => void;
-  isLoadingAdminConversations?: boolean;
-  // Production mode - hides dev-only controls
-  prodMode?: boolean;
   // Help me start feature - shows icebreaker prompts
   onHelpMeStart?: () => void;
   // Whether icebreakers are currently being shown (for button contrast)
@@ -113,13 +104,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   setToolsExpanded,
   targetCount = 3,
   autoHumanDatasetEnabled = false,
-  showAdminInput,
-  setShowAdminInput,
-  adminConversationCount,
-  setAdminConversationCount,
-  onLoadAdminConversations,
-  isLoadingAdminConversations,
-  prodMode = false,
   onHelpMeStart,
   isShowingIcebreakers = false,
   currentIcebreaker,
@@ -504,13 +488,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               humanLeaderboardEnabled={humanLeaderboardEnabled}
               setHumanLeaderboardEnabled={setHumanLeaderboardEnabled}
               targetCount={targetCount}
-              showAdminInput={showAdminInput}
-              setShowAdminInput={setShowAdminInput}
-              adminConversationCount={adminConversationCount}
-              setAdminConversationCount={setAdminConversationCount}
-              onLoadAdminConversations={onLoadAdminConversations}
-              isLoadingAdminConversations={isLoadingAdminConversations}
-              prodMode={prodMode}
               reasoningEffort={reasoningEffort}
               setReasoningEffort={setReasoningEffort}
               getHelpText={getHelpText}

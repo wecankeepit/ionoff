@@ -33,7 +33,10 @@ import {
   buildContextBlock,
   toChatMessages,
 } from "./conversationHistory";
-import {extractCacheUsage} from "./accounting/costLogger";
+import {extractCacheUsage,
+  logApiCost,
+  extractCostFromOpenRouterResponse,
+} from "./accounting/costLogger";
 import {
   readSwitches,
   runInstantJudging,
@@ -49,6 +52,7 @@ import {
   logDailySystemUsage,
   fetchOpenRouterManagementCreditsSnapshot,
 } from "./accounting/openRouterKeyManager";
+import {finishWithoutPage, GRADED, noteGraded, PAGE_FIRST_MS} from "./finalAnswer";
 import {askCouncil, COUNCIL_PROMPTS, councilAnswer, freeFailure, freeSeats, throughGateway} from "./freeCouncil";
 import {
   FREE_MAX_AIS,
@@ -3855,6 +3859,7 @@ async function handleParallelQueries(
         .catch((error: unknown) => {
           logger.error("Failed to mark gradingDone", {error});
         });
+      await noteGraded(conversationId, userPromptMessageId);
     }
     logger.info(
       "✅ Phase 1 complete - processing flag cleared, " +
@@ -14224,258 +14229,247 @@ export {cleanupEmptyConversations} from "./cleanupEmptyConversations";
  * Frontend provides everything needed: responses, history, user prompt
  * Backend just calls OpenRouter and saves the result
  */
-export const triggerSynthesis = onCall(
-  {
-    maxInstances: 10,
-    timeoutSeconds: 540,
-    secrets: ["GOOGLE_API_KEY"], // OPENROUTER from user's Firestore key
-  },
-  async (request) => {
-    const {
+async function synthesize(data: any) {
+  const {
+    conversationId,
+    userId,
+    aiResponses, // Array of {modelId, displayedModelId, content, costUSD}
+    conversationHistory, // Array of {role, content} for context
+    userPrompt, // String: the user's question
+    userPromptMessageId, // String: ID of the user prompt message
+    reasoningEffort, // String: 'default' | 'low' | 'medium' | 'high'
+    webEnabled, // Boolean
+    selfEvalEnabled, // Boolean: whether to run self-eval after synthesis
+    gradingPromptVersion, // String: for ionoff version
+    txtEnabled, // Boolean: TxT mode enabled
+    plusHumanEnabled, // Boolean: +human feature enabled
+    skipTxtPause, // Boolean: resume from TxT pause and skip pause logic
+    prioritize, // String: 'intelligence' | 'balance' | 'speed' | etc.
+  } = data;
+
+  // Validate inputs
+  if (!conversationId || !userId) {
+    throw new HttpsError(
+      "invalid-argument",
+      "conversationId and userId are required"
+    );
+  }
+  const db = getFirestore();
+
+  // 🛡️ PHASE 1 CHECK: Verify Phase 1 is complete before proceeding
+  // This prevents acquiring the lock while Phase 1 is still running
+  const conversationRef = db.collection("conversations").doc(conversationId);
+  const conversationDoc = await conversationRef.get();
+  const conversationData = conversationDoc.data();
+
+  if (conversationData?.processing === true) {
+    logger.warn("⏳ Phase 1 still in progress, synthesis delayed", {
       conversationId,
-      userId,
-      aiResponses, // Array of {modelId, displayedModelId, content, costUSD}
-      conversationHistory, // Array of {role, content} for context
-      userPrompt, // String: the user's question
-      userPromptMessageId, // String: ID of the user prompt message
-      reasoningEffort, // String: 'default' | 'low' | 'medium' | 'high'
-      webEnabled, // Boolean
-      selfEvalEnabled, // Boolean: whether to run self-eval after synthesis
-      gradingPromptVersion, // String: for ionoff version
-      txtEnabled, // Boolean: TxT mode enabled
-      plusHumanEnabled, // Boolean: +human feature enabled
-      skipTxtPause, // Boolean: resume from TxT pause and skip pause logic
-      prioritize, // String: 'intelligence' | 'balance' | 'speed' | etc.
-    } = request.data;
+      userPromptMessageId,
+      processing: conversationData.processing,
+      phase1Complete: conversationData.phase1Complete,
+    });
+    return {
+      success: false,
+      message: "Phase 1 still in progress",
+      retryable: true,
+    };
+  }
 
-    // Validate inputs
-    if (!conversationId || !userId) {
-      throw new HttpsError(
-        "invalid-argument",
-        "conversationId and userId are required"
-      );
-    }
-    // It runs on this person's account, so nobody else may ask for it
-    if (request.auth?.uid !== userId) {
-      throw new HttpsError("permission-denied", "Not your conversation");
-    }
+  // 🛡️ CRITICAL: Check if synthesis already in progress or completed
+  // Use a lock document to prevent duplicate synthesis execution
+  const lockRef = db
+    .collection("conversations")
+    .doc(conversationId)
+    .collection("_locks")
+    .doc(`synthesis-${userPromptMessageId}`);
 
-    const db = getFirestore();
-
-    // 🛡️ PHASE 1 CHECK: Verify Phase 1 is complete before proceeding
-    // This prevents acquiring the lock while Phase 1 is still running
-    const conversationRef = db.collection("conversations").doc(conversationId);
-    const conversationDoc = await conversationRef.get();
-    const conversationData = conversationDoc.data();
-
-    if (conversationData?.processing === true) {
-      logger.warn("⏳ Phase 1 still in progress, synthesis delayed", {
-        conversationId,
-        userPromptMessageId,
-        processing: conversationData.processing,
-        phase1Complete: conversationData.phase1Complete,
+  try {
+    // Check and claim in ONE transaction. A separate get() then set() let
+    // two devices that both saw the last grade arrive each read "no lock"
+    // and both synthesize (2026-11-10, 23 ms apart after a cold start).
+    // A "failed" lock is claimable at once so a failed synthesis can retry.
+    const lockDecision = await db.runTransaction(async (tx) => {
+      const lockDoc = await tx.get(lockRef);
+      if (lockDoc.exists) {
+        const lockData = lockDoc.data();
+        const lockTime = lockData?.timestamp?.toDate() || new Date(0);
+        const timeSinceLock = Date.now() - lockTime.getTime();
+        const lockStatus = lockData?.status;
+        if (lockStatus === "completed") {
+          return {action: "completed" as const, timeSinceLock, lockStatus};
+        }
+        // In progress and less than 10 minutes old: block
+        if (lockStatus !== "failed" && timeSinceLock < 600000) {
+          return {action: "in-progress" as const, timeSinceLock, lockStatus};
+        }
+      }
+      tx.set(lockRef, {
+        timestamp: new Date(),
+        status: "in-progress",
+        userId,
       });
+      return {action: "acquired" as const};
+    });
+
+    if (lockDecision.action === "completed") {
+      logger.info(
+        "⏭️ Synthesis already completed, skipping duplicate call",
+        {
+          conversationId,
+          userPromptMessageId,
+          timeSinceLockMs: lockDecision.timeSinceLock,
+        }
+      );
       return {
-        success: false,
-        message: "Phase 1 still in progress",
-        retryable: true,
+        success: true,
+        message: "Synthesis already completed",
+        existing: true,
       };
     }
 
-    // 🛡️ CRITICAL: Check if synthesis already in progress or completed
-    // Use a lock document to prevent duplicate synthesis execution
-    const lockRef = db
-      .collection("conversations")
-      .doc(conversationId)
-      .collection("_locks")
-      .doc(`synthesis-${userPromptMessageId}`);
-
-    try {
-      // Check and claim in ONE transaction. A separate get() then set() let
-      // two devices that both saw the last grade arrive each read "no lock"
-      // and both synthesize (2026-11-10, 23 ms apart after a cold start).
-      // A "failed" lock is claimable at once so a failed synthesis can retry.
-      const lockDecision = await db.runTransaction(async (tx) => {
-        const lockDoc = await tx.get(lockRef);
-        if (lockDoc.exists) {
-          const lockData = lockDoc.data();
-          const lockTime = lockData?.timestamp?.toDate() || new Date(0);
-          const timeSinceLock = Date.now() - lockTime.getTime();
-          const lockStatus = lockData?.status;
-          if (lockStatus === "completed") {
-            return {action: "completed" as const, timeSinceLock, lockStatus};
-          }
-          // In progress and less than 10 minutes old: block
-          if (lockStatus !== "failed" && timeSinceLock < 600000) {
-            return {action: "in-progress" as const, timeSinceLock, lockStatus};
-          }
+    if (lockDecision.action === "in-progress") {
+      logger.warn(
+        "⏭️ Synthesis in progress, skipping duplicate call",
+        {
+          conversationId,
+          userPromptMessageId,
+          lockStatus: lockDecision.lockStatus,
+          timeSinceLockMs: lockDecision.timeSinceLock,
         }
-        tx.set(lockRef, {
-          timestamp: new Date(),
-          status: "in-progress",
-          userId,
-        });
-        return {action: "acquired" as const};
-      });
-
-      if (lockDecision.action === "completed") {
-        logger.info(
-          "⏭️ Synthesis already completed, skipping duplicate call",
-          {
-            conversationId,
-            userPromptMessageId,
-            timeSinceLockMs: lockDecision.timeSinceLock,
-          }
-        );
-        return {
-          success: true,
-          message: "Synthesis already completed",
-          existing: true,
-        };
-      }
-
-      if (lockDecision.action === "in-progress") {
-        logger.warn(
-          "⏭️ Synthesis in progress, skipping duplicate call",
-          {
-            conversationId,
-            userPromptMessageId,
-            lockStatus: lockDecision.lockStatus,
-            timeSinceLockMs: lockDecision.timeSinceLock,
-          }
-        );
-        return {
-          success: false,
-          message: "Synthesis already in progress",
-          existing: true,
-        };
-      }
-
-      logger.info("🔒 Synthesis lock acquired", {
-        conversationId,
-        userPromptMessageId,
-      });
-    } catch (error) {
-      logger.error("❌ Failed to check/create synthesis lock", {
-        error: error instanceof Error ? error.message : String(error),
-        conversationId,
-      });
-      // Continue anyway - don't let lock failures block synthesis
-    }
-
-    if (!aiResponses || !Array.isArray(aiResponses) ||
-        aiResponses.length < 2) {
-      throw new HttpsError(
-        "invalid-argument",
-        "aiResponses must be an array with at least 2 responses"
       );
+      return {
+        success: false,
+        message: "Synthesis already in progress",
+        existing: true,
+      };
     }
 
-    if (!userPrompt || typeof userPrompt !== "string") {
-      throw new HttpsError(
-        "invalid-argument",
-        "userPrompt is required"
-      );
-    }
-
-    logger.info("🎯 Triggering synthesis (Phase 2 - Firestore-free)", {
+    logger.info("🔒 Synthesis lock acquired", {
       conversationId,
-      userId,
-      responseCount: aiResponses.length,
-      reasoningEffort: reasoningEffort || "default",
-      selfEvalEnabled,
-      webEnabled,
+      userPromptMessageId,
     });
+  } catch (error) {
+    logger.error("❌ Failed to check/create synthesis lock", {
+      error: error instanceof Error ? error.message : String(error),
+      conversationId,
+    });
+    // Continue anyway - don't let lock failures block synthesis
+  }
 
-    try {
-      // Fetch conversation parameters (including priority setting)
-      const conversationDoc = await withTimeout(
-        db.collection("conversations").doc(conversationId).get(),
-        30000,
-        "Fetch conversation parameters for self-eval"
-      ) as any;
-      const conversationData = conversationDoc.data();
-      const prioritySetting =
+  if (!aiResponses || !Array.isArray(aiResponses) ||
+        aiResponses.length < 2) {
+    throw new HttpsError(
+      "invalid-argument",
+      "aiResponses must be an array with at least 2 responses"
+    );
+  }
+
+  if (!userPrompt || typeof userPrompt !== "string") {
+    throw new HttpsError(
+      "invalid-argument",
+      "userPrompt is required"
+    );
+  }
+
+  logger.info("🎯 Triggering synthesis (Phase 2 - Firestore-free)", {
+    conversationId,
+    userId,
+    responseCount: aiResponses.length,
+    reasoningEffort: reasoningEffort || "default",
+    selfEvalEnabled,
+    webEnabled,
+  });
+
+  try {
+    // Fetch conversation parameters (including priority setting)
+    const conversationDoc = await withTimeout(
+      db.collection("conversations").doc(conversationId).get(),
+      30000,
+      "Fetch conversation parameters for self-eval"
+    ) as any;
+    const conversationData = conversationDoc.data();
+    const prioritySetting =
         conversationData?.modelParameters?.prioritize || "intelligence";
 
-      logger.info("Fetched conversation parameters for self-eval", {
+    logger.info("Fetched conversation parameters for self-eval", {
+      conversationId,
+      prioritySetting,
+    });
+
+    // 🔐 Who pays (see accounting/payer.ts)
+    const pays = await payerFor(userId);
+    payer.enterWith(pays);
+    const openRouterApiKey = pays.key;
+    logger.info("🔐 triggerSynthesis", {userId, pays: pays.kind});
+
+    const skipPause = skipTxtPause === true;
+
+    if (skipPause) {
+      if (!selfEvalEnabled) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Cannot skip TxT pause when self-eval is disabled"
+        );
+      }
+
+      logger.info("🔄 Resuming TxT pause, skipping synthesis", {
         conversationId,
-        prioritySetting,
+        userId,
       });
 
-      // 🔐 Who pays (see accounting/payer.ts)
-      const pays = await payerFor(userId);
-      payer.enterWith(pays);
-      const openRouterApiKey = pays.key;
-      logger.info("🔐 triggerSynthesis", {userId, pays: pays.kind});
+      // Query for synthesized messages
+      // (can't filter on synthesisVariant == null in Firestore)
+      // We'll filter in code instead
+      const existingIonoffQuery = await db
+        .collection("conversations")
+        .doc(conversationId)
+        .collection("messages")
+        .where("isSynthesized", "==", true)
+        .orderBy("timestamp", "desc")
+        .limit(10) // Get multiple to filter in code
+        .get();
 
-      const skipPause = skipTxtPause === true;
+      if (existingIonoffQuery.empty) {
+        throw new HttpsError(
+          "failed-precondition",
+          "No synthesized ionoff response found to resume from"
+        );
+      }
 
-      if (skipPause) {
-        if (!selfEvalEnabled) {
-          throw new HttpsError(
-            "failed-precondition",
-            "Cannot skip TxT pause when self-eval is disabled"
-          );
-        }
+      // Filter to find the main ionoff response (no synthesisVariant)
+      const ionoffMessageRef = existingIonoffQuery.docs.find((doc) => {
+        const data = doc.data();
+        return !data.synthesisVariant || data.synthesisVariant === null;
+      });
 
-        logger.info("🔄 Resuming TxT pause, skipping synthesis", {
-          conversationId,
-          userId,
-        });
+      if (!ionoffMessageRef) {
+        throw new HttpsError(
+          "failed-precondition",
+          "No synthesized ionoff response found (only variants)"
+        );
+      }
 
-        // Query for synthesized messages
-        // (can't filter on synthesisVariant == null in Firestore)
-        // We'll filter in code instead
-        const existingIonoffQuery = await db
-          .collection("conversations")
-          .doc(conversationId)
-          .collection("messages")
-          .where("isSynthesized", "==", true)
-          .orderBy("timestamp", "desc")
-          .limit(10) // Get multiple to filter in code
-          .get();
+      const ionoffData = ionoffMessageRef.data();
 
-        if (existingIonoffQuery.empty) {
-          throw new HttpsError(
-            "failed-precondition",
-            "No synthesized ionoff response found to resume from"
-          );
-        }
-
-        // Filter to find the main ionoff response (no synthesisVariant)
-        const ionoffMessageRef = existingIonoffQuery.docs.find((doc) => {
-          const data = doc.data();
-          return !data.synthesisVariant || data.synthesisVariant === null;
-        });
-
-        if (!ionoffMessageRef) {
-          throw new HttpsError(
-            "failed-precondition",
-            "No synthesized ionoff response found (only variants)"
-          );
-        }
-
-        const ionoffData = ionoffMessageRef.data();
-
-        const ionoffVersion = ionoffData.ionoffVersion || "unknown";
-        const synthesisPromptVersion =
+      const ionoffVersion = ionoffData.ionoffVersion || "unknown";
+      const synthesisPromptVersion =
           ionoffData.debug?.synthesisPromptVersion || "unknown";
-        const synthesisPromptVariant =
+      const synthesisPromptVariant =
           ionoffData.debug?.synthesisPromptVariant || "unknown";
 
-        const synthesisVariantMessages = await db
-          .collection("conversations")
-          .doc(conversationId)
-          .collection("messages")
-          .where("synthesisVariant", "!=", null)
-          .get();
+      const synthesisVariantMessages = await db
+        .collection("conversations")
+        .doc(conversationId)
+        .collection("messages")
+        .where("synthesisVariant", "!=", null)
+        .get();
 
-        logger.info("✅ Collected synthesis variants for self-eval", {
-          variantCount: synthesisVariantMessages.size,
-        });
+      logger.info("✅ Collected synthesis variants for self-eval", {
+        variantCount: synthesisVariantMessages.size,
+      });
 
-        const synthesisCandidates: Array<{
+      const synthesisCandidates: Array<{
           content: string;
           variant: string;
           version: string;
@@ -14484,428 +14478,114 @@ export const triggerSynthesis = onCall(
           timestamp: Date;
         }> = [];
 
-        synthesisVariantMessages.docs.forEach((doc: any) => {
-          const data = doc.data();
-          const content = data.content || "";
+      synthesisVariantMessages.docs.forEach((doc: any) => {
+        const data = doc.data();
+        const content = data.content || "";
 
-          const variantVersion = buildIonoffVersion(
-            gradingPromptVersion || "unknown",
-            data.debug?.synthesisPromptVersion || "unknown",
-            data.debug?.synthesisPromptVariant
-          );
+        const variantVersion = buildIonoffVersion(
+          gradingPromptVersion || "unknown",
+          data.debug?.synthesisPromptVersion || "unknown",
+          data.debug?.synthesisPromptVariant
+        );
 
-          synthesisCandidates.push({
-            content,
-            variant: data.synthesisVariant,
-            version: data.debug?.synthesisPromptVersion || "unknown",
-            ionoffVersion: variantVersion,
-            ionoffEquals: data.debug?.ionoffEquals || false,
-            timestamp: data.timestamp?.toDate() || new Date(),
-          });
+        synthesisCandidates.push({
+          content,
+          variant: data.synthesisVariant,
+          version: data.debug?.synthesisPromptVersion || "unknown",
+          ionoffVersion: variantVersion,
+          ionoffEquals: data.debug?.ionoffEquals || false,
+          timestamp: data.timestamp?.toDate() || new Date(),
         });
+      });
 
-        const messageData = {
-          content: userPrompt,
-          webEnabled: webEnabled ?? true,
-        };
-
-        await performSelfEvaluation(
-          synthesisCandidates,
-          aiResponses[0]?.content || "",
-          aiResponses[0]?.modelId || "",
-          new Date(), // aiResponses timestamp not available in this context
-          messageData,
-          openRouterApiKey,
-          conversationId,
-          db,
-          [],
-          userPromptMessageId,
-          userPrompt.split(/\s+/).length,
-          ionoffMessageRef.id,
-          gradingPromptVersion,
-          synthesisPromptVersion,
-          synthesisPromptVariant,
-          ionoffVersion,
-          null,
-          userId,
-          prioritySetting || "speed", // Use conversation priority
-          aiResponses.length,
-          reasoningEffort || "default",
-          plusHumanEnabled || false
-        );
-
-        logger.info("✅ Self-evaluation completed after resume");
-
-        // 🔓 Mark lock as completed
-        try {
-          await lockRef.update({
-            status: "completed",
-            completedAt: new Date(),
-          });
-        } catch (error) {
-          logger.warn("Failed to update synthesis lock (resume path)", {error});
-        }
-
-        return {
-          success: true,
-          synthesisMessageId: ionoffMessageRef.id,
-          modelUsed: aiResponses[0]?.displayedModelId,
-          cost: 0,
-        };
-      }
-
-      const existingIonoffQuery = await db
-        .collection("conversations")
-        .doc(conversationId)
-        .collection("messages")
-        .where("isSynthesized", "==", true)
-        .where("synthesisVariant", "==", null)
-        .orderBy("timestamp", "desc")
-        .limit(1)
-        .get();
-
-      if (!skipPause && !existingIonoffQuery.empty && selfEvalEnabled) {
-        // Synthesis already exists, skip straight to self-eval
-        logger.info(
-          "🔄 Synthesis already exists, skipping to self-eval",
-          {conversationId}
-        );
-
-        const ionoffMessageRef = existingIonoffQuery.docs[0];
-        const ionoffData = ionoffMessageRef.data();
-        const ionoffMessageId = ionoffMessageRef.id;
-
-        // Extract metadata from existing ionoff message
-        const ionoffVersion = ionoffData.ionoffVersion || "unknown";
-        const synthesisPromptVersion =
-          ionoffData.debug?.synthesisPromptVersion || "unknown";
-        const synthesisPromptVariant =
-          ionoffData.debug?.synthesisPromptVariant || "unknown";
-
-        // Jump to self-eval section
-        // (code continues below to self-eval block)
-        logger.info("Proceeding directly to self-eval", {ionoffMessageId});
-
-        // We'll use a goto-style approach by setting a flag
-        // and skipping the synthesis block
-        const skipSynthesis = true;
-
-        if (skipSynthesis) {
-          // Skip synthesis, go directly to self-eval
-          // Fetch synthesis variant messages from Firestore
-          const synthesisVariantMessages = await db
-            .collection("conversations")
-            .doc(conversationId)
-            .collection("messages")
-            .where("synthesisVariant", "!=", null)
-            .get();
-
-          logger.info("📋 Fetched synthesis variants for self-eval", {
-            size: synthesisVariantMessages.size,
-            docIds: synthesisVariantMessages.docs.map((d: any) => d.id),
-          });
-
-          // Build array of synthesis candidates
-          const synthesisCandidates: Array<{
-            content: string;
-            variant: string;
-            version: string;
-            ionoffVersion: string;
-            ionoffEquals: boolean;
-            timestamp: Date;
-          }> = [];
-
-          synthesisVariantMessages.docs.forEach((doc: any) => {
-            const data = doc.data();
-            const content = data.content || "";
-
-            // Build ionoff version from debug metadata
-            const variantVersion = buildIonoffVersion(
-              gradingPromptVersion || "unknown",
-              data.debug?.synthesisPromptVersion || "unknown",
-              data.debug?.synthesisPromptVariant
-            );
-
-            synthesisCandidates.push({
-              content, // Clean content (no title headers)
-              variant: data.synthesisVariant, // Variant name from field
-              version: data.debug?.synthesisPromptVersion || "unknown",
-              ionoffVersion: variantVersion,
-              ionoffEquals: data.debug?.ionoffEquals || false,
-              timestamp: data.timestamp?.toDate() || new Date(),
-            });
-          });
-
-          logger.info("✅ Collected synthesis variants for self-eval", {
-            variantCount: synthesisCandidates.length,
-          });
-
-          // Build messageData for self-eval
-          const messageData = {
-            content: userPrompt,
-            webEnabled: webEnabled ?? true,
-          };
-
-          // Perform self-evaluation
-          await performSelfEvaluation(
-            synthesisCandidates,
-            aiResponses[0]?.content || "", // Battle winner
-            aiResponses[0]?.modelId || "",
-            new Date(), // aiResponses timestamp not available in this context
-            messageData,
-            openRouterApiKey,
-            conversationId,
-            db,
-            [], // conversationHistory
-            userPromptMessageId,
-            userPrompt.split(/\s+/).length, // promptWordCount
-            ionoffMessageId, // ionoffMessageId
-            gradingPromptVersion,
-            synthesisPromptVersion,
-            synthesisPromptVariant,
-            ionoffVersion,
-            null, // baselineModel
-            userId,
-            prioritySetting || "speed", // Use conversation priority
-            aiResponses.length, // aisNumber
-            reasoningEffort || "default",
-            plusHumanEnabled || false // plusHumanEnabled
-          );
-
-          logger.info("✅ Self-evaluation completed");
-
-          // 🔓 Mark lock as completed
-          try {
-            await lockRef.update({
-              status: "completed",
-              completedAt: new Date(),
-            });
-          } catch (error) {
-            logger.warn("Failed to update synthesis lock (skip path)", {error});
-          }
-
-          return {
-            success: true,
-            synthesisMessageId: ionoffMessageId,
-            modelUsed: aiResponses[0]?.displayedModelId,
-            cost: 0, // No synthesis cost since we skipped it
-          };
-        }
-      }
-
-      // Build messageData object for synthesis function
-      // Include sendConfig for twin model lookup (prioritize + level 1 check)
-      const sentPrompt = userPromptMessageId ? (await conversationRef.collection("messages").doc(userPromptMessageId).get()).data() : undefined;
       const messageData = {
-        content: withClock(userPrompt || "", sentPrompt || {}),
+        content: userPrompt,
         webEnabled: webEnabled ?? true,
-        sendConfig: {
-          prioritize: prioritize || "balance",
-          selfEvalEnabled: selfEvalEnabled ?? false,
-          txtEnabled: txtEnabled ?? false,
-          plusHumanEnabled: plusHumanEnabled ?? false,
-        },
       };
 
-      // 🎯 TWO-PHASE IONOFF MESSAGE: Create placeholder immediately
-      // This shows the ionoff header (logo + synthesizer chip) right away
-      // while synthesis is still in progress, providing better user feedback
-      const synthesizingTimestamp = new Date();
-      const ionoffMessageRef = await db
-        .collection("conversations")
-        .doc(conversationId)
-        .collection("messages")
-        .add({
-          role: "assistant",
-          content: "", // Empty - will be filled when synthesis completes
-          timestamp: synthesizingTimestamp,
-          costUSD: 0,
-          isSynthesized: true,
-          synthesizing: true, // Flag: content not yet available
-          modelUsed: aiResponses[0]?.displayedModelId,
-          actualModelId: aiResponses[0]?.modelId,
-          // CRITICAL: Link to prompt for parallel processing
-          ...(userPromptMessageId && {userPromptMessageId}),
-        });
-
-      logger.info("📋 Ionoff placeholder created (synthesizing)", {
-        messageId: ionoffMessageRef.id,
-        modelUsed: aiResponses[0]?.displayedModelId,
-      });
-
-      // On free AI and on a Copilot plan the combined answer is part of the run that answered the prompt
-      const council = await councilAnswer(conversationId, userPromptMessageId);
-      let writer = {shown: aiResponses[0]?.displayedModelId, model: aiResponses[0]?.modelId};
-      let synthesisResult: any;
-      if (council) {
-        if (council.text && council.model) {
-          writer = {shown: await getDisplayedModelID(council.model, reasoningEffort), model: council.model};
-        }
-        // Without a combined answer, the best answer stands
-        synthesisResult = {
-          finalResponse: council.text ? cleanupMarkdown(council.text) : aiResponses[0].content,
-          numAlternatives: aiResponses.length, totalCost: 0,
-          totalUsage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0},
-          elapsedSeconds: Math.round((Date.now() - synthesizingTimestamp.getTime()) / 1000),
-          synthesisApiCall: null, synthesisPromptVersion: COUNCIL_PROMPTS,
-        };
-      } else {
-        // History comes from the server-side builder so synthesis sees the
-        // same pinned, compacted prefix the response and grading calls saw.
-        // The client copy is only a fallback.
-        let synthesisHistory: Array<{role: string; content: string}> =
-          conversationHistory || [];
-        try {
-          synthesisHistory = await fetchConversationHistory(conversationId, db, {
-            currentUserPromptId: userPromptMessageId,
-            compaction: "read",
-            userId,
-          });
-        } catch (historyError) {
-          logger.warn("Synthesis: server history failed, using client copy", {
-            conversationId,
-            error: historyError instanceof Error ?
-              historyError.message : String(historyError),
-          });
-        }
-        logger.info("Starting synthesis", {
-          clientHistoryLength: (conversationHistory || []).length,
-          serverHistoryLength: synthesisHistory.length,
-        });
-        synthesisResult = await performResponseSynthesis(
-          aiResponses, // Already ranked by client
-          messageData,
-          openRouterApiKey,
-          reasoningEffort || "default",
-          conversationId,
-          db,
-          synthesisHistory,
-          gradingPromptVersion,
-          userPromptMessageId // 🎯 Pass for linking synthesis messages to prompts
-        );
-      }
-
-      // Build ionoff version
-      const synthesisPromptVersion = synthesisResult.synthesisPromptVersion;
-      const synthesisPromptVariant = synthesisResult.synthesisPromptVariant;
-      const ionoffVersion = buildIonoffVersion(
-        gradingPromptVersion || "unknown",
-        synthesisPromptVersion || "unknown",
-        synthesisPromptVariant || undefined
+      await performSelfEvaluation(
+        synthesisCandidates,
+        aiResponses[0]?.content || "",
+        aiResponses[0]?.modelId || "",
+        new Date(), // aiResponses timestamp not available in this context
+        messageData,
+        openRouterApiKey,
+        conversationId,
+        db,
+        [],
+        userPromptMessageId,
+        userPrompt.split(/\s+/).length,
+        ionoffMessageRef.id,
+        gradingPromptVersion,
+        synthesisPromptVersion,
+        synthesisPromptVariant,
+        ionoffVersion,
+        null,
+        userId,
+        prioritySetting || "speed", // Use conversation priority
+        aiResponses.length,
+        reasoningEffort || "default",
+        plusHumanEnabled || false
       );
 
-      // 🎯 TWO-PHASE IONOFF MESSAGE: Update placeholder with actual content
-      // Now the full ionoff message content appears
-      await ionoffMessageRef.update({
-        content: synthesisResult.finalResponse,
-        timestamp: new Date(), // Update to final timestamp
-        costUSD: synthesisResult.totalCost,
-        synthesizing: false, // Synthesis complete
-        ionoffVersion,
-        modelUsed: writer.shown,
-        actualModelId: writer.model,
-        debug: {
-          responseTokens: synthesisResult.totalUsage.completion_tokens,
-          promptTokens: synthesisResult.totalUsage.prompt_tokens,
-          totalTokens: synthesisResult.totalUsage.total_tokens,
-          costUSD: synthesisResult.totalCost,
-          modelUsed: writer.shown,
-          actualModelId: writer.model,
-          numAlternatives: synthesisResult.numAlternatives,
-          elapsedSeconds: synthesisResult.elapsedSeconds,
-          synthesisMethods: ["synthesis-new-plain"],
-          synthesisApiCall: synthesisResult.synthesisApiCall,
-        },
-      });
+      logger.info("✅ Self-evaluation completed after resume");
 
-      logger.info("✅ Synthesis complete (placeholder updated)", {
-        messageId: ionoffMessageRef.id,
-        cost: synthesisResult.totalCost,
-      });
+      // 🔓 Mark lock as completed
+      try {
+        await lockRef.update({
+          status: "completed",
+          completedAt: new Date(),
+        });
+      } catch (error) {
+        logger.warn("Failed to update synthesis lock (resume path)", {error});
+      }
 
-      // Log API cost for synthesis (async, non-blocking)
-      logApiCost({
-        conversationId,
-        modelId: "ionoff",
-        userId: userId,
-        costUSD: synthesisResult.totalCost || 0,
-        promptTokens: synthesisResult.totalUsage.prompt_tokens || 0,
-        completionTokens: synthesisResult.totalUsage.completion_tokens || 0,
-        totalTokens: synthesisResult.totalUsage.total_tokens || 0,
-        openRouterModel: "synthesis",
-
+      return {
         success: true,
-        callType: "synthesis",
-        cachedTokens: synthesisResult.totalUsage.cached_tokens || 0,
-      }).catch((error) => {
-        logger.error("Failed to log synthesis cost:", error);
-      });
+        synthesisMessageId: ionoffMessageRef.id,
+        modelUsed: aiResponses[0]?.displayedModelId,
+        cost: 0,
+      };
+    }
 
-      // 🧑 TXT + HUMAN PAUSE LOGIC (Pause 2: Awaiting Ionoff Grade)
-      // If TxT mode is ON and +human is enabled, pause here to wait for human
-      // to assign a grade to the ionoff response before continuing to self-eval
-      if (txtEnabled && plusHumanEnabled && selfEvalEnabled) {
-        try {
-          await db.collection("conversations")
-            .doc(conversationId)
-            .update({
-              txtPaused: true,
-              txtPausePhase: "awaiting-ionoff-grade",
-              txtIonoffGradeRequired: 1,
-              txtIonoffGradeReceived: 0,
-              txtIonoffResumeMessageId: ionoffMessageRef.id,
-            });
+    const existingIonoffQuery = await db
+      .collection("conversations")
+      .doc(conversationId)
+      .collection("messages")
+      .where("isSynthesized", "==", true)
+      .where("synthesisVariant", "==", null)
+      .orderBy("timestamp", "desc")
+      .limit(1)
+      .get();
 
-          logger.info(
-            "🧑 TxT Pause 2: Awaiting human grade on ionoff response",
-            {
-              ionoffMessageId: ionoffMessageRef.id,
-              requiredGrades: 1,
-            });
+    if (!skipPause && !existingIonoffQuery.empty && selfEvalEnabled) {
+      // Synthesis already exists, skip straight to self-eval
+      logger.info(
+        "🔄 Synthesis already exists, skipping to self-eval",
+        {conversationId}
+      );
 
-          // Return early - self-eval will be triggered after human
-          // grades ionoff and clicks resume
+      const ionoffMessageRef = existingIonoffQuery.docs[0];
+      const ionoffData = ionoffMessageRef.data();
+      const ionoffMessageId = ionoffMessageRef.id;
 
-          // 🔓 Mark lock as paused (not completed)
-          try {
-            await lockRef.update({
-              status: "paused",
-              pausedAt: new Date(),
-            });
-          } catch (lockError) {
-            logger.warn("Failed to update synthesis lock (pause path)", {
-              lockError,
-            });
-          }
+      // Extract metadata from existing ionoff message
+      const ionoffVersion = ionoffData.ionoffVersion || "unknown";
+      const synthesisPromptVersion =
+          ionoffData.debug?.synthesisPromptVersion || "unknown";
+      const synthesisPromptVariant =
+          ionoffData.debug?.synthesisPromptVariant || "unknown";
 
-          return {
-            success: true,
-            messageId: ionoffMessageRef.id,
-            ionoffVersion,
-            paused: true,
-            pausePhase: "awaiting-ionoff-grade",
-          };
-        } catch (error) {
-          logger.error("❌ Failed to set TxT pause state (pause 2)", {error});
-        }
-      }
+      // Jump to self-eval section
+      // (code continues below to self-eval block)
+      logger.info("Proceeding directly to self-eval", {ionoffMessageId});
 
-      // Update conversation title if this is 2nd+ synthesized response
-      const synthesizedCount = await db
-        .collection("conversations")
-        .doc(conversationId)
-        .collection("messages")
-        .where("isSynthesized", "==", true)
-        .get();
+      // We'll use a goto-style approach by setting a flag
+      // and skipping the synthesis block
+      const skipSynthesis = true;
 
-      if (synthesizedCount.size > 1) {
-        await generateConversationTitleWithGemini(conversationId, db);
-      }
-
-      // 🔍 TRIGGER SELF-EVALUATION (if enabled)
-      if (selfEvalEnabled) {
-        logger.info("🎯 Self-eval enabled, triggering self-evaluation...");
-
+      if (skipSynthesis) {
+        // Skip synthesis, go directly to self-eval
         // Fetch synthesis variant messages from Firestore
         const synthesisVariantMessages = await db
           .collection("conversations")
@@ -14921,13 +14601,13 @@ export const triggerSynthesis = onCall(
 
         // Build array of synthesis candidates
         const synthesisCandidates: Array<{
-          content: string;
-          variant: string;
-          version: string;
-          ionoffVersion: string;
-          ionoffEquals: boolean;
-          timestamp: Date;
-        }> = [];
+            content: string;
+            variant: string;
+            version: string;
+            ionoffVersion: string;
+            ionoffEquals: boolean;
+            timestamp: Date;
+          }> = [];
 
         synthesisVariantMessages.docs.forEach((doc: any) => {
           const data = doc.data();
@@ -14970,13 +14650,13 @@ export const triggerSynthesis = onCall(
           openRouterApiKey,
           conversationId,
           db,
-          conversationHistory,
+          [], // conversationHistory
           userPromptMessageId,
           userPrompt.split(/\s+/).length, // promptWordCount
-          ionoffMessageRef.id, // ionoffMessageId
+          ionoffMessageId, // ionoffMessageId
           gradingPromptVersion,
-          synthesisResult.synthesisPromptVersion,
-          synthesisResult.synthesisPromptVariant,
+          synthesisPromptVersion,
+          synthesisPromptVariant,
           ionoffVersion,
           null, // baselineModel
           userId,
@@ -14987,51 +14667,403 @@ export const triggerSynthesis = onCall(
         );
 
         logger.info("✅ Self-evaluation completed");
-      }
 
-      // 🔓 Mark lock as completed
-      try {
-        await lockRef.update({
-          status: "completed",
-          completedAt: new Date(),
-        });
-        logger.info("🔓 Synthesis lock marked as completed", {
-          conversationId,
-          userPromptMessageId,
-        });
-      } catch (error) {
-        logger.warn("Failed to update synthesis lock status", {error});
-      }
+        // 🔓 Mark lock as completed
+        try {
+          await lockRef.update({
+            status: "completed",
+            completedAt: new Date(),
+          });
+        } catch (error) {
+          logger.warn("Failed to update synthesis lock (skip path)", {error});
+        }
 
-      return {
-        success: true,
-        synthesisMessageId: ionoffMessageRef.id,
+        return {
+          success: true,
+          synthesisMessageId: ionoffMessageId,
+          modelUsed: aiResponses[0]?.displayedModelId,
+          cost: 0, // No synthesis cost since we skipped it
+        };
+      }
+    }
+
+    // Build messageData object for synthesis function
+    // Include sendConfig for twin model lookup (prioritize + level 1 check)
+    const sentPrompt = userPromptMessageId ? (await conversationRef.collection("messages").doc(userPromptMessageId).get()).data() : undefined;
+    const messageData = {
+      content: withClock(userPrompt || "", sentPrompt || {}),
+      webEnabled: webEnabled ?? true,
+      sendConfig: {
+        prioritize: prioritize || "balance",
+        selfEvalEnabled: selfEvalEnabled ?? false,
+        txtEnabled: txtEnabled ?? false,
+        plusHumanEnabled: plusHumanEnabled ?? false,
+      },
+    };
+
+    // 🎯 TWO-PHASE IONOFF MESSAGE: Create placeholder immediately
+    // This shows the ionoff header (logo + synthesizer chip) right away
+    // while synthesis is still in progress, providing better user feedback
+    const synthesizingTimestamp = new Date();
+    const ionoffMessageRef = await db
+      .collection("conversations")
+      .doc(conversationId)
+      .collection("messages")
+      .add({
+        role: "assistant",
+        content: "", // Empty - will be filled when synthesis completes
+        timestamp: synthesizingTimestamp,
+        costUSD: 0,
+        isSynthesized: true,
+        synthesizing: true, // Flag: content not yet available
         modelUsed: aiResponses[0]?.displayedModelId,
-        cost: synthesisResult.totalCost,
-      };
-    } catch (error: any) {
-      logger.error("Synthesis failed", {
-        error: error.message,
-        conversationId,
+        actualModelId: aiResponses[0]?.modelId,
+        // CRITICAL: Link to prompt for parallel processing
+        ...(userPromptMessageId && {userPromptMessageId}),
       });
 
-      // 🔓 Release lock on failure
-      try {
-        await lockRef.update({
-          status: "failed",
-          failedAt: new Date(),
-          error: error.message,
-        });
-        logger.info("🔓 Synthesis lock released due to failure", {
-          conversationId,
-          userPromptMessageId,
-        });
-      } catch (lockError) {
-        logger.warn("Failed to update synthesis lock on failure", {lockError});
-      }
+    logger.info("📋 Ionoff placeholder created (synthesizing)", {
+      messageId: ionoffMessageRef.id,
+      modelUsed: aiResponses[0]?.displayedModelId,
+    });
 
-      throw new HttpsError("internal", `Synthesis failed: ${error.message}`);
+    // On free AI and on a Copilot plan the combined answer is part of the run that answered the prompt
+    const council = await councilAnswer(conversationId, userPromptMessageId);
+    let writer = {shown: aiResponses[0]?.displayedModelId, model: aiResponses[0]?.modelId};
+    let synthesisResult: any;
+    if (council) {
+      if (council.text && council.model) {
+        writer = {shown: await getDisplayedModelID(council.model, reasoningEffort), model: council.model};
+      }
+      // Without a combined answer, the best answer stands
+      synthesisResult = {
+        finalResponse: council.text ? cleanupMarkdown(council.text) : aiResponses[0].content,
+        numAlternatives: aiResponses.length, totalCost: 0,
+        totalUsage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0},
+        elapsedSeconds: Math.round((Date.now() - synthesizingTimestamp.getTime()) / 1000),
+        synthesisApiCall: null, synthesisPromptVersion: COUNCIL_PROMPTS,
+      };
+    } else {
+      // History comes from the server-side builder so synthesis sees the
+      // same pinned, compacted prefix the response and grading calls saw.
+      // The client copy is only a fallback.
+      let synthesisHistory: Array<{role: string; content: string}> =
+          conversationHistory || [];
+      try {
+        synthesisHistory = await fetchConversationHistory(conversationId, db, {
+          currentUserPromptId: userPromptMessageId,
+          compaction: "read",
+          userId,
+        });
+      } catch (historyError) {
+        logger.warn("Synthesis: server history failed, using client copy", {
+          conversationId,
+          error: historyError instanceof Error ?
+            historyError.message : String(historyError),
+        });
+      }
+      logger.info("Starting synthesis", {
+        clientHistoryLength: (conversationHistory || []).length,
+        serverHistoryLength: synthesisHistory.length,
+      });
+      synthesisResult = await performResponseSynthesis(
+        aiResponses, // Already ranked by client
+        messageData,
+        openRouterApiKey,
+        reasoningEffort || "default",
+        conversationId,
+        db,
+        synthesisHistory,
+        gradingPromptVersion,
+        userPromptMessageId // 🎯 Pass for linking synthesis messages to prompts
+      );
     }
+
+    // Build ionoff version
+    const synthesisPromptVersion = synthesisResult.synthesisPromptVersion;
+    const synthesisPromptVariant = synthesisResult.synthesisPromptVariant;
+    const ionoffVersion = buildIonoffVersion(
+      gradingPromptVersion || "unknown",
+      synthesisPromptVersion || "unknown",
+      synthesisPromptVariant || undefined
+    );
+
+    // 🎯 TWO-PHASE IONOFF MESSAGE: Update placeholder with actual content
+    // Now the full ionoff message content appears
+    await ionoffMessageRef.update({
+      content: synthesisResult.finalResponse,
+      timestamp: new Date(), // Update to final timestamp
+      costUSD: synthesisResult.totalCost,
+      synthesizing: false, // Synthesis complete
+      ionoffVersion,
+      modelUsed: writer.shown,
+      actualModelId: writer.model,
+      debug: {
+        responseTokens: synthesisResult.totalUsage.completion_tokens,
+        promptTokens: synthesisResult.totalUsage.prompt_tokens,
+        totalTokens: synthesisResult.totalUsage.total_tokens,
+        costUSD: synthesisResult.totalCost,
+        modelUsed: writer.shown,
+        actualModelId: writer.model,
+        numAlternatives: synthesisResult.numAlternatives,
+        elapsedSeconds: synthesisResult.elapsedSeconds,
+        synthesisMethods: ["synthesis-new-plain"],
+        synthesisApiCall: synthesisResult.synthesisApiCall,
+      },
+    });
+
+    logger.info("✅ Synthesis complete (placeholder updated)", {
+      messageId: ionoffMessageRef.id,
+      cost: synthesisResult.totalCost,
+    });
+
+    // Log API cost for synthesis (async, non-blocking)
+    logApiCost({
+      conversationId,
+      modelId: "ionoff",
+      userId: userId,
+      costUSD: synthesisResult.totalCost || 0,
+      promptTokens: synthesisResult.totalUsage.prompt_tokens || 0,
+      completionTokens: synthesisResult.totalUsage.completion_tokens || 0,
+      totalTokens: synthesisResult.totalUsage.total_tokens || 0,
+      openRouterModel: "synthesis",
+
+      success: true,
+      callType: "synthesis",
+      cachedTokens: synthesisResult.totalUsage.cached_tokens || 0,
+    }).catch((error) => {
+      logger.error("Failed to log synthesis cost:", error);
+    });
+
+    // 🧑 TXT + HUMAN PAUSE LOGIC (Pause 2: Awaiting Ionoff Grade)
+    // If TxT mode is ON and +human is enabled, pause here to wait for human
+    // to assign a grade to the ionoff response before continuing to self-eval
+    if (txtEnabled && plusHumanEnabled && selfEvalEnabled) {
+      try {
+        await db.collection("conversations")
+          .doc(conversationId)
+          .update({
+            txtPaused: true,
+            txtPausePhase: "awaiting-ionoff-grade",
+            txtIonoffGradeRequired: 1,
+            txtIonoffGradeReceived: 0,
+            txtIonoffResumeMessageId: ionoffMessageRef.id,
+          });
+
+        logger.info(
+          "🧑 TxT Pause 2: Awaiting human grade on ionoff response",
+          {
+            ionoffMessageId: ionoffMessageRef.id,
+            requiredGrades: 1,
+          });
+
+        // Return early - self-eval will be triggered after human
+        // grades ionoff and clicks resume
+
+        // 🔓 Mark lock as paused (not completed)
+        try {
+          await lockRef.update({
+            status: "paused",
+            pausedAt: new Date(),
+          });
+        } catch (lockError) {
+          logger.warn("Failed to update synthesis lock (pause path)", {
+            lockError,
+          });
+        }
+
+        return {
+          success: true,
+          messageId: ionoffMessageRef.id,
+          ionoffVersion,
+          paused: true,
+          pausePhase: "awaiting-ionoff-grade",
+        };
+      } catch (error) {
+        logger.error("❌ Failed to set TxT pause state (pause 2)", {error});
+      }
+    }
+
+    // Update conversation title if this is 2nd+ synthesized response
+    const synthesizedCount = await db
+      .collection("conversations")
+      .doc(conversationId)
+      .collection("messages")
+      .where("isSynthesized", "==", true)
+      .get();
+
+    if (synthesizedCount.size > 1) {
+      await generateConversationTitleWithGemini(conversationId, db);
+    }
+
+    // 🔍 TRIGGER SELF-EVALUATION (if enabled)
+    if (selfEvalEnabled) {
+      logger.info("🎯 Self-eval enabled, triggering self-evaluation...");
+
+      // Fetch synthesis variant messages from Firestore
+      const synthesisVariantMessages = await db
+        .collection("conversations")
+        .doc(conversationId)
+        .collection("messages")
+        .where("synthesisVariant", "!=", null)
+        .get();
+
+      logger.info("📋 Fetched synthesis variants for self-eval", {
+        size: synthesisVariantMessages.size,
+        docIds: synthesisVariantMessages.docs.map((d: any) => d.id),
+      });
+
+      // Build array of synthesis candidates
+      const synthesisCandidates: Array<{
+          content: string;
+          variant: string;
+          version: string;
+          ionoffVersion: string;
+          ionoffEquals: boolean;
+          timestamp: Date;
+        }> = [];
+
+      synthesisVariantMessages.docs.forEach((doc: any) => {
+        const data = doc.data();
+        const content = data.content || "";
+
+        // Build ionoff version from debug metadata
+        const variantVersion = buildIonoffVersion(
+          gradingPromptVersion || "unknown",
+          data.debug?.synthesisPromptVersion || "unknown",
+          data.debug?.synthesisPromptVariant
+        );
+
+        synthesisCandidates.push({
+          content, // Clean content (no title headers)
+          variant: data.synthesisVariant, // Variant name from field
+          version: data.debug?.synthesisPromptVersion || "unknown",
+          ionoffVersion: variantVersion,
+          ionoffEquals: data.debug?.ionoffEquals || false,
+          timestamp: data.timestamp?.toDate() || new Date(),
+        });
+      });
+
+      logger.info("✅ Collected synthesis variants for self-eval", {
+        variantCount: synthesisCandidates.length,
+      });
+
+      // Build messageData for self-eval
+      const messageData = {
+        content: userPrompt,
+        webEnabled: webEnabled ?? true,
+      };
+
+      // Perform self-evaluation
+      await performSelfEvaluation(
+        synthesisCandidates,
+        aiResponses[0]?.content || "", // Battle winner
+        aiResponses[0]?.modelId || "",
+        new Date(), // aiResponses timestamp not available in this context
+        messageData,
+        openRouterApiKey,
+        conversationId,
+        db,
+        conversationHistory,
+        userPromptMessageId,
+        userPrompt.split(/\s+/).length, // promptWordCount
+        ionoffMessageRef.id, // ionoffMessageId
+        gradingPromptVersion,
+        synthesisResult.synthesisPromptVersion,
+        synthesisResult.synthesisPromptVariant,
+        ionoffVersion,
+        null, // baselineModel
+        userId,
+        prioritySetting || "speed", // Use conversation priority
+        aiResponses.length, // aisNumber
+        reasoningEffort || "default",
+        plusHumanEnabled || false // plusHumanEnabled
+      );
+
+      logger.info("✅ Self-evaluation completed");
+    }
+
+    // 🔓 Mark lock as completed
+    try {
+      await lockRef.update({
+        status: "completed",
+        completedAt: new Date(),
+      });
+      logger.info("🔓 Synthesis lock marked as completed", {
+        conversationId,
+        userPromptMessageId,
+      });
+    } catch (error) {
+      logger.warn("Failed to update synthesis lock status", {error});
+    }
+
+    return {
+      success: true,
+      synthesisMessageId: ionoffMessageRef.id,
+      modelUsed: aiResponses[0]?.displayedModelId,
+      cost: synthesisResult.totalCost,
+    };
+  } catch (error: any) {
+    logger.error("Synthesis failed", {
+      error: error.message,
+      conversationId,
+    });
+
+    // 🔓 Release lock on failure
+    try {
+      await lockRef.update({
+        status: "failed",
+        failedAt: new Date(),
+        error: error.message,
+      });
+      logger.info("🔓 Synthesis lock released due to failure", {
+        conversationId,
+        userPromptMessageId,
+      });
+    } catch (lockError) {
+      logger.warn("Failed to update synthesis lock on failure", {lockError});
+    }
+
+    throw new HttpsError("internal", `Synthesis failed: ${error.message}`);
+  }
+}
+
+export const triggerSynthesis = onCall(
+  {
+    maxInstances: 10,
+    timeoutSeconds: 540,
+    secrets: ["GOOGLE_API_KEY"], // OPENROUTER from user's Firestore key
+  },
+  async (request) => {
+    const {conversationId, userId} = request.data;
+    if (!conversationId || !userId) {
+      throw new HttpsError("invalid-argument", "conversationId and userId are required");
+    }
+    // It runs on this person's account, so nobody else may ask for it
+    if (request.auth?.uid !== userId) {
+      throw new HttpsError("permission-denied", "Not your conversation");
+    }
+    return synthesize(request.data);
+  }
+);
+
+/** The same without the page, for a tab that was closed or put to sleep (finalAnswer.ts). */
+export const finishAnswer = onDocumentCreated(
+  {document: `conversations/{conversationId}/${GRADED}/{promptId}`, secrets: ["GOOGLE_API_KEY"]},
+  async (event) => {
+    const {conversationId, promptId} = event.params;
+    await new Promise((resolve) => setTimeout(resolve, PAGE_FIRST_MS));
+    try {
+      const done = await finishWithoutPage({
+        conversationId, promptId, pays: event.data?.data().pays || "",
+        paysNow: async (uid) => (await payerFor(uid)).kind,
+        ask: synthesize,
+      });
+      logger.info("finishAnswer", {conversationId, promptId, done});
+    } catch (error) {
+      logger.error("finishAnswer: no final answer", {conversationId, promptId, error: (error as Error).message});
+    }
+    await event.data?.ref.delete();
   }
 );
 
@@ -15445,10 +15477,6 @@ import {
   checkSystemBalance,
   getBalanceHistory,
 } from "./accounting/balanceChecker";
-import {
-  logApiCost,
-  extractCostFromOpenRouterResponse,
-} from "./accounting/costLogger";
 import {
   logOpenRouterRefill,
   getAccountingDashboard,

@@ -30,6 +30,7 @@ export interface Options<Own = unknown, A extends Answer = Answer> {
   home?: boolean;
   phone?: string;
   account?: BoxAccount | null;
+  /** The public code, for "clone to elsewhere"; '' leaves it out. */ code?: string | (() => string);
   onEvent?: (kind: string, detail?: object) => void;
 }
 export interface Box { open(text?: string): void; close(focus?: boolean): void; tell(text: string): void; host: HTMLElement; answers: HTMLElement; /** An empty place under the box, for what a site shows there while it works. */ under: HTMLElement; place(): void }

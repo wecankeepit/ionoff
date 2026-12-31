@@ -21,13 +21,12 @@ import { AccountModal } from '../AccountModal';
 import { CoopitalVotingModal } from '../CoopitalVotingModal';
 import { chooseAccount, lendOwnAccount, onAccountChange, own } from '../../wikiware/ionoffAccount';
 import { tab } from '../../wikiware/tabCouncil';
-import { doc, updateDoc, setDoc, onSnapshot, getDoc, collection, getDocs, query, where, orderBy, limit, serverTimestamp } from 'firebase/firestore';
+import { doc, updateDoc, setDoc, onSnapshot, getDoc, collection, getDocs, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../firebase/config';
 import { ConversationService } from '../../services/conversationService';
 import { CostTiersService, CostTiers } from '../../services/costTiersService';
 import { fetchRandomFirstSessionPair } from '../../services/humanDatasetService';
 import { SendMessageOptions, PromptSource } from '../../types/messaging';
-import { useProdMode } from '../../hooks/useProdMode';
 import { useSelfGrade } from '../../hooks/useSelfGrade';
 import { useCustomRubrics } from '../../hooks/useCustomRubrics';
 import { CustomReviewButton, CustomReviewOverlay } from '../customReview';
@@ -83,7 +82,6 @@ export const ChatLayout: React.FC = () => {
   const { instructions } = usePromptBoxInstructions();
   
   // Fetch PROD_MODE from Firestore (controls visibility of dev-only UI elements)
-  const { prodMode } = useProdMode();
   
   // Fetch SELFGRADE setting from Firestore (controls self-grading for AIs > 2)
   const { selfgrade: selfgradeEnabled } = useSelfGrade();
@@ -116,9 +114,6 @@ export const ChatLayout: React.FC = () => {
   const [defaultsApplied, setDefaultsApplied] = useState(false);
   
   // Admin: Load recent conversations from all users
-  const [showAdminInput, setShowAdminInput] = useState(false);
-  const [adminConversationCount, setAdminConversationCount] = useState('');
-  const [isLoadingAdminConversations, setIsLoadingAdminConversations] = useState(false);
   const [inactiveModels, setInactiveModels] = useState<Set<string>>(new Set());
   // Custom mode: user's manually curated model list (persisted to user profile)
   const [customModels, setCustomModels] = useState<string[]>([]);
@@ -137,7 +132,6 @@ export const ChatLayout: React.FC = () => {
   const urlParamsAppliedRef = useRef(false);
   // Individual slider expand states removed - now controlled by isPeerReviewSettingsExpanded
   const [isTopSectionCollapsed, setIsTopSectionCollapsed] = useState(true);
-  const [cleanViewEnabled, setCleanViewEnabled] = useState(true);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [isBottomSectionCollapsed, setIsBottomSectionCollapsed] = useState(false);
   const [ionoffArrived, setIonoffArrived] = useState(false);
@@ -171,14 +165,6 @@ export const ChatLayout: React.FC = () => {
       setDefaultsApplied(true);
     }
   }, [defaultsLoading, defaultsApplied, defaultPrioritize, defaultAIs, urlConversationId]);
-
-  // 🎯 Force cleanViewEnabled when prodMode is on
-  // This ensures debug messages (Shannon, prompt analysis) are always hidden in prodMode
-  useEffect(() => {
-    if (prodMode && !cleanViewEnabled) {
-      setCleanViewEnabled(true);
-    }
-  }, [prodMode, cleanViewEnabled]);
 
   // Top windowshade control - toggles only the header/controls section
   const toggleWindowshades = () => {
@@ -243,7 +229,6 @@ export const ChatLayout: React.FC = () => {
     localGradeState, // Local grade processing state
     gradeProcessor, // NEW: For matrix generation
     pendingConversationId,
-    addExternalConversations, // Admin: Add external conversations
     // +Human feature
     assignStarGrade,
     deleteStarGrade,
@@ -496,12 +481,6 @@ export const ChatLayout: React.FC = () => {
       .map(modelId => modelColorAssignments.get(modelId))
       .filter((c): c is string => !!c);
   }, [selectedModels, modelColorAssignments, inactiveModels]);
-
-  // Create set of valid OpenRouter model IDs (for filtering leaderboards)
-  // Only models that are choosable from the header search should appear in peer-review stacks
-  const validOpenRouterModelIds = useMemo(() => {
-    return new Set(allOpenRouterModels.map(model => model.id));
-  }, [allOpenRouterModels]);
 
   // Handle model swaps from retry/fallback logic
   useEffect(() => {
@@ -947,10 +926,12 @@ export const ChatLayout: React.FC = () => {
   useEffect(() => {
     if (!user?.uid) return;
     void loadPersonalBalance();
-    // Only a balance changes by itself; free AI and an own account are looked at again when a prompt is sent
+    // Nobody can add to a balance any more, so it only changes when a prompt is sent, here or on another device.
+    // It is looked at again after a prompt and when the tab comes back into view, never on a clock.
     if (!isAuthenticatedWithEmail()) return;
-    const interval = setInterval(() => void loadPersonalBalance(), 60000);
-    return () => clearInterval(interval);
+    const back = () => { if (document.visibilityState === 'visible') void loadPersonalBalance(); };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
   }, [user?.uid, loadPersonalBalance]);
 
   // The visitor signed in to an AI account of their own, or out of it. A prompt that waited for the sign-in is sent now,
@@ -1933,66 +1914,6 @@ ${modelList}`;
     // Expand top section so user can see the input
     setIsTopSectionCollapsed(false);
   }, []);
-
-  // Admin: Load N most recent ACTIVE conversations from all users
-  const loadAdminConversations = useCallback(async (count: number) => {
-    console.log(`🔧 Admin load called with count: ${count}, user: ${user?.uid || 'none'}`);
-    
-    if (!user) {
-      console.error('❌ Cannot load admin conversations: User not authenticated');
-      return;
-    }
-    
-    if (count <= 0) {
-      console.error('❌ Cannot load admin conversations: Invalid count');
-      return;
-    }
-    
-    setIsLoadingAdminConversations(true);
-    try {
-      console.log(`🔧 Loading ${count} most recent ACTIVE conversations from all users...`);
-      
-      // Query Firestore for N most recent ACTIVE conversations across all users
-      // Note: This requires a Firestore index on (active, lastUpdatedAt)
-      const conversationsQuery = query(
-        collection(db, 'conversations'),
-        where('active', '==', true),
-        orderBy('lastUpdatedAt', 'desc'),
-        limit(count)
-      );
-      
-      const snapshot = await getDocs(conversationsQuery);
-      const fetchedConversations = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data(),
-        createdAt: doc.data().createdAt?.toDate() || new Date(),
-        lastUpdatedAt: doc.data().lastUpdatedAt?.toDate() || new Date()
-      })) as any[];
-      
-      console.log(`✅ Fetched ${fetchedConversations.length} active conversations`, {
-        conversationIds: fetchedConversations.map((c: any) => c.id)
-      });
-      
-      // Add to conversation list (hook handles deduplication and sorting)
-      addExternalConversations(fetchedConversations as any);
-      
-      // Reset input
-      setShowAdminInput(false);
-      setAdminConversationCount('');
-      
-    } catch (error: any) {
-      // If the error is about a missing index, provide helpful message
-      if (error?.code === 'failed-precondition' && error?.message?.includes('index')) {
-        console.error('❌ Failed to load admin conversations: Firestore index required');
-        console.error('   Please create an index on: conversations (active, lastUpdatedAt)');
-        console.error('   Error details:', error.message);
-      } else {
-        console.error('❌ Failed to load admin conversations:', error);
-      }
-    } finally {
-      setIsLoadingAdminConversations(false);
-    }
-  }, [user, addExternalConversations]);
 
   // BACKWARD COMPATIBILITY: Redirect legacy ?conversationId=xxx to /c/xxx
   useEffect(() => {
@@ -3030,13 +2951,7 @@ ${modelList}`;
         onRight2Privacy={right2Privacy}
         highlighting={highlighting}
         tagColors={tagColors}
-        modelColorAssignments={modelColorAssignments}
-        activeModels={selectedModels.filter(id => !inactiveModels.has(id))}
-        validOpenRouterModelIds={validOpenRouterModelIds}
         width={sidebarWidth}
-        prioritySetting={prioritize}
-        localGradeState={localGradeState}
-        messages={messages} // NEW: Pass messages to parse matrix rankings
         pendingConversationId={pendingConversationId}
         currentUserId={user?.uid} // NEW: Pass current user ID for "you" display
       />
@@ -3865,30 +3780,6 @@ ${modelList}`;
                   )}
                 </div>
                 </HoverHelpTooltip>
-                
-                {/* Clean View Toggle - Right side (absolute positioned) - hidden in prodMode */}
-                {!prodMode && (
-                  <label className="flex items-center gap-2 cursor-pointer lg:absolute lg:right-4">
-                    <button
-                      onClick={() => setCleanViewEnabled(!cleanViewEnabled)}
-                      className={`
-                        relative inline-flex h-5 w-9 items-center rounded-full transition-colors
-                        ${cleanViewEnabled ? 'bg-gray-400' : 'bg-gray-600'}
-                      `}
-                      role="switch"
-                      aria-checked={cleanViewEnabled}
-                      title={cleanViewEnabled ? 'Clean view enabled - showing only essential messages' : 'Clean view disabled - showing all messages'}
-                    >
-                      <span
-                        className={`
-                          inline-block h-3 w-3 transform rounded-full bg-background transition-transform
-                          ${cleanViewEnabled ? 'translate-x-5' : 'translate-x-1'}
-                        `}
-                      />
-                    </button>
-                    <span className="hidden sm:inline text-sm text-gray-400">cleanview</span>
-                  </label>
-                )}
               </div>
               </div>
             </div>
@@ -3919,7 +3810,6 @@ ${modelList}`;
             setToolsExpanded={handleToolsExpandedChange}
             prioritySetting={prioritize}
             targetCount={targetCount}
-            cleanViewEnabled={cleanViewEnabled}
             highlightedMessageId={highlightedMessageId}
             showModelNames={showModelNames}
             onToggleModelNames={handleToggleChipView}
@@ -3935,13 +3825,6 @@ ${modelList}`;
             txtModelGradesReceived={txtModelGradesReceived}
             txtIonoffGradeReceived={txtIonoffGradeReceived}
             txtResumeMessageId={txtResumeMessageId}
-            showAdminInput={showAdminInput}
-            setShowAdminInput={setShowAdminInput}
-            adminConversationCount={adminConversationCount}
-            setAdminConversationCount={setAdminConversationCount}
-            onLoadAdminConversations={loadAdminConversations}
-            isLoadingAdminConversations={isLoadingAdminConversations}
-            prodMode={prodMode}
             localGradeState={localGradeState}
             tagColors={tagColors}
             dismissedIcebreakers={dismissedIcebreakers}
@@ -4027,13 +3910,6 @@ ${modelList}`;
               setToolsExpanded={handleToolsExpandedChange}
               targetCount={targetCount}
               autoHumanDatasetEnabled={autoHumanDatasetEnabled}
-              showAdminInput={showAdminInput}
-              setShowAdminInput={setShowAdminInput}
-              adminConversationCount={adminConversationCount}
-              setAdminConversationCount={setAdminConversationCount}
-              onLoadAdminConversations={loadAdminConversations}
-              isLoadingAdminConversations={isLoadingAdminConversations}
-              prodMode={prodMode}
               onNewConversation={handleNewConversation}
               reasoningEffort={reasoningEffort}
               setReasoningEffort={setReasoningEffort}

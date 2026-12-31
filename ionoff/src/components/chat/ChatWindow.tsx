@@ -6,13 +6,11 @@ import { parseContentWithJson, renderParsedContent } from '../../utils/jsonConte
 import { ChatInput } from './ChatInput';
 import { StyledIonoff, StyledIonoffBlocks } from '../ui/StyledIonoff';
 import { MultiColorIonoff } from '../ui/MultiColorIonoff';
-import { JsonApiDisplay } from './JsonApiDisplay';
 import { InlineJsonDisplay } from './InlineJsonDisplay';
 import { CompactMessage } from './CompactMessage';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModelChip } from './ModelChip';
 import { HighlightedMarkdownRenderer } from './HighlightedMarkdownRenderer';
-import { UserMessageDetails } from './UserMessageDetails';
 import { DebugInfoMessage } from './DebugInfoMessage';
 import { StarRatingControl } from './StarRatingControl';
 import { ResumeButton } from './ResumeButton';
@@ -66,7 +64,6 @@ interface ChatWindowProps {
   // Priority setting for model tagging
   prioritySetting?: 'free' | 'speed' | 'balance' | 'value' | 'intelligence' | 'custom';
   // Clean view mode - only show AI responses and final ionoff response
-  cleanViewEnabled?: boolean;
   // Highlighted message ID for navigation flash effect
   highlightedMessageId?: string | null;
   // +Human feature functions and state
@@ -83,21 +80,12 @@ interface ChatWindowProps {
   ionoffArrived?: boolean;
   // Scroll container ref for response dots tracking
   scrollContainerRefCallback?: (ref: HTMLDivElement | null) => void;
-  // Admin feature
-  showAdminInput?: boolean;
-  setShowAdminInput?: (value: boolean) => void;
-  adminConversationCount?: string;
-  setAdminConversationCount?: (value: string) => void;
-  onLoadAdminConversations?: (count: number) => void;
-  isLoadingAdminConversations?: boolean;
   // Model display mode (creator vs full name)
   showModelNames?: boolean;
   // Toggle model display mode (creator vs full name)
   onToggleModelNames?: () => void;
   // 🎯 PHASE 2: Edit prompt functionality
   onEditPrompt?: (messageId: string, content: string) => void;
-  // Production mode - hides dev-only UI elements
-  prodMode?: boolean;
   // Local grade state for computing peer review champion
   localGradeState?: ConversationGradeState | null;
   // Tag colors for ionoff logo (from active AI models)
@@ -150,7 +138,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   setToolsExpanded,
   targetCount = 3,
   prioritySetting,
-  cleanViewEnabled = true,
   highlightedMessageId = null,
   assignStarGrade,
   deleteStarGrade,
@@ -164,14 +151,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   txtResumeMessageId,
   ionoffArrived = false,
   scrollContainerRefCallback,
-  showAdminInput,
-  setShowAdminInput,
-  adminConversationCount,
-  setAdminConversationCount,
-  onLoadAdminConversations,
-  isLoadingAdminConversations,
   onEditPrompt,
-  prodMode = false,
   localGradeState,
   tagColors = [],
   dismissedIcebreakers = [],
@@ -521,19 +501,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     }
   };
 
-  // Handle toggling API dropdown expansion
-  const handleApiDropdownToggle = (messageId: string, isOpen: boolean) => {
-    setExpandedApiDropdowns(prev => {
-      const newSet = new Set(prev);
-      if (isOpen) {
-        newSet.add(messageId);
-      } else {
-        newSet.delete(messageId);
-      }
-      return newSet;
-    });
-  };
-
   // Check if a message has a previous user message (for showing log button)
   const hasPreviousUserMessage = (messageIndex: number): boolean => {
     for (let i = messageIndex - 1; i >= 0; i--) {
@@ -734,56 +701,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           } whitespace-pre-wrap leading-relaxed mb-3 font-mono text-sm`}>
             {message.content}
           </div>
-          
-          {/* API Request Body - show for non-summary assistant messages with debug info - hidden in prodMode */}
-          {!prodMode && message.role === 'assistant' && !message.isCostSummary && !message.isGradeMatrix && message.debug?.openrouterRequest && (
-            <div className="flex justify-end w-full">
-              <div className="max-w-[85%]">
-                <JsonApiDisplay 
-                  data={message.debug.openrouterRequest}
-                  title={message.isExtractionResponse 
-                    ? 'API Call Sent to Google Gemini API'
-                    : `API Call Sent to ${message.debug.provider || 'OpenRouter'}`}
-                  onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-                />
-              </div>
-            </div>
-          )}
-          
-          {/* API Response - show grading response content - hidden in prodMode */}
-          {!prodMode && message.role === 'assistant' && message.debug?.openrouterResponse && (
-            <div className="flex justify-end w-full">
-              <div className="max-w-[85%]">
-                <JsonApiDisplay 
-                  data={message.debug.openrouterResponse}
-                  title={`API Response Received${message.debug.elapsedSeconds ? ` (${message.debug.elapsedSeconds}s)` : ''}${message.debug.costUSD ? ` ($${message.debug.costUSD.toFixed(6)})` : ''}`}
-                  onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-                />
-              </div>
-            </div>
-          )}
-          
-          {/* Synthesis API Call - show for synthesis messages - hidden in prodMode */}
-          {!prodMode && message.role === 'assistant' && message.isSynthesized && message.debug?.synthesisApiCall && (
-            <div className="flex justify-end w-full">
-              <div className="max-w-[85%]">
-                <JsonApiDisplay 
-                  data={message.debug.synthesisApiCall}
-                  title={`API Call Sent to ${message.debug.synthesisApiCall.provider || 'OpenRouter'}`}
-                  onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-                />
-              </div>
-            </div>
-          )}
-          
-          {/* User Message Send Configuration - show for user messages with sendConfig */}
-          {message.role === 'user' && message.sendConfig && (
-            <div className="flex justify-end w-full">
-              <div className="max-w-[85%]">
-                <UserMessageDetails sendConfig={message.sendConfig} prodMode={prodMode} />
-              </div>
-            </div>
-          )}
         </>
       );
     }
@@ -814,56 +731,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 isSynthesis={message.isSynthesized}
               />
             </div>
-            
-            {/* API Request Body - hidden in prodMode */}
-            {!prodMode && message.role === 'assistant' && message.debug?.openrouterRequest && (
-              <div className="flex justify-end w-full">
-                <div className="max-w-[85%]">
-                  <JsonApiDisplay 
-                    data={message.debug.openrouterRequest}
-                    title={message.isExtractionResponse 
-                      ? 'API Call Sent to Google Gemini API'
-                      : `API Call Sent to ${message.debug.provider || 'OpenRouter'}`}
-                    onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-                  />
-                </div>
-              </div>
-            )}
-            
-            {/* API Response - show grading response content - hidden in prodMode */}
-            {!prodMode && message.role === 'assistant' && message.debug?.openrouterResponse && (
-              <div className="flex justify-end w-full">
-                <div className="max-w-[85%]">
-                  <JsonApiDisplay 
-                    data={message.debug.openrouterResponse}
-                    title={`API Response Received${message.debug.elapsedSeconds ? ` (${message.debug.elapsedSeconds}s)` : ''}${message.debug.costUSD ? ` ($${message.debug.costUSD.toFixed(6)})` : ''}`}
-                    onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-                  />
-                </div>
-              </div>
-            )}
-            
-            {/* Synthesis API Call - show for synthesis messages - hidden in prodMode */}
-            {!prodMode && message.role === 'assistant' && message.isSynthesized && message.debug?.synthesisApiCall && (
-              <div className="flex justify-end w-full">
-                <div className="max-w-[85%]">
-                  <JsonApiDisplay 
-                    data={message.debug.synthesisApiCall}
-                    title={`API Call Sent to ${message.debug.synthesisApiCall.provider || 'OpenRouter'}`}
-                    onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-                  />
-                </div>
-              </div>
-            )}
-            
-            {/* User Message Send Configuration - show for user messages with sendConfig */}
-            {message.role === 'user' && message.sendConfig && (
-              <div className="flex justify-end w-full">
-                <div className="max-w-[85%]">
-                  <UserMessageDetails sendConfig={message.sendConfig} prodMode={prodMode} />
-                </div>
-              </div>
-            )}
           </>
         );
       }
@@ -909,56 +776,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 className={isUserMessage ? 'text-inherit' : (isResponseMessage ? undefined : 'text-muted-foreground')} 
               />
             )}
-          </div>
-        )}
-        
-        {/* API Request Body - show for non-summary assistant messages with debug info - hidden in prodMode */}
-        {!prodMode && message.role === 'assistant' && !message.isCostSummary && !message.isGradeMatrix && message.debug?.openrouterRequest && (
-          <div className="flex justify-end w-full">
-            <div className="max-w-[85%]">
-              <JsonApiDisplay 
-                data={message.debug.openrouterRequest}
-                title={message.isExtractionResponse 
-                  ? 'API Call Sent to Google Gemini API'
-                  : `API Call Sent to ${message.debug.provider || 'OpenRouter'}`}
-                onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-              />
-            </div>
-          </div>
-        )}
-        
-        {/* API Response - show grading response content - hidden in prodMode */}
-        {!prodMode && message.role === 'assistant' && message.debug?.openrouterResponse && (
-          <div className="flex justify-end w-full">
-            <div className="max-w-[85%]">
-              <JsonApiDisplay 
-                data={message.debug.openrouterResponse}
-                title={`API Response Received${message.debug.elapsedSeconds ? ` (${message.debug.elapsedSeconds}s)` : ''}${message.debug.costUSD ? ` ($${message.debug.costUSD.toFixed(6)})` : ''}`}
-                onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-              />
-            </div>
-          </div>
-        )}
-        
-        {/* Synthesis API Call - show for synthesis messages - hidden in prodMode */}
-        {!prodMode && message.role === 'assistant' && message.isSynthesized && message.debug?.synthesisApiCall && (
-          <div className="flex justify-end w-full">
-            <div className="max-w-[85%]">
-              <JsonApiDisplay 
-                data={message.debug.synthesisApiCall}
-                title={`API Call Sent to ${message.debug.synthesisApiCall.provider || 'OpenRouter'}`}
-                onToggle={(isOpen) => handleApiDropdownToggle(message.id, isOpen)}
-              />
-            </div>
-          </div>
-        )}
-        
-        {/* User Message Send Configuration - show for user messages with sendConfig */}
-        {message.role === 'user' && message.sendConfig && (
-          <div className="flex justify-end w-full">
-            <div className="max-w-[85%]">
-              <UserMessageDetails sendConfig={message.sendConfig} prodMode={prodMode} />
-            </div>
           </div>
         )}
       </>
@@ -1100,16 +917,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   setPlusHumanEnabled={setPlusHumanEnabled}
                   humanLeaderboardEnabled={humanLeaderboardEnabled}
                   setHumanLeaderboardEnabled={setHumanLeaderboardEnabled}
-                  showAdminInput={showAdminInput}
-                  setShowAdminInput={setShowAdminInput}
-                  adminConversationCount={adminConversationCount}
-                  setAdminConversationCount={setAdminConversationCount}
-                  onLoadAdminConversations={onLoadAdminConversations}
-                  isLoadingAdminConversations={isLoadingAdminConversations}
                   toolsExpanded={toolsExpanded}
                   setToolsExpanded={setToolsExpanded}
                   targetCount={targetCount}
-                  prodMode={prodMode}
                   onHelpMeStart={toggleHelpMeStart}
                   isShowingIcebreakers={displayMode === 'icebreaker'}
                   currentIcebreaker={displayMode === 'icebreaker' ? currentMessage : undefined}
@@ -1139,29 +949,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             return null;
           })()}
           {(() => {
-            // Filter messages based on clean view mode
-            // Pure whitelist approach: only show explicitly allowed message types
-            // 
-            // 🔒 SECURITY FIX: In prodMode, ALWAYS filter regardless of cleanViewEnabled toggle
-            // This prevents debug messages from leaking to normal users even if there's a race condition
-            // The devModeOverride easter egg sets prodMode=false, so developers can still see debug messages
-            const shouldFilter = prodMode || cleanViewEnabled;
-            
-            const filteredMessages = shouldFilter 
-              ? orderedMessages.filter(message => {
-                  // Show user messages
-                  if (message.role === 'user') return true;
-                  
-                  // Show AI model responses (backend explicitly marks these with isPromptResponse: true)
-                  if (message.isPromptResponse === true) return true;
-                  
-                  // Show ionoff synthesis (final response, not variants)
-                  if (message.isSynthesized === true && !message.synthesisVariant) return true;
-                  
-                  // Hide everything else
-                  return false;
-                })
-              : orderedMessages;
+            // Only what a person reads: prompts, answers and the combined answer.
+            // The other messages are notes of the work and are never shown.
+            const filteredMessages = orderedMessages.filter(message =>
+              message.role === 'user' ||
+              message.isPromptResponse === true ||
+              (message.isSynthesized === true && !message.synthesisVariant)
+            );
             
             return filteredMessages.map((message, filteredIndex) => {
             // Find the original index of this message in the unfiltered array

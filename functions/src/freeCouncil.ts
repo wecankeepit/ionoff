@@ -16,6 +16,7 @@ import {FREE_MAX_AIS, FREE_USED_UP, freeModels, freeSelection} from "./accountin
 import {signIn} from "./changeIonoff";
 import {knownNow} from "./freeWeb";
 import {Asked, CouncilRecord, forgottenAt, Grades, LETTERS, runDoc, Said, stopped} from "./councilRecord";
+import {noteGraded} from "./finalAnswer";
 /* eslint-disable @typescript-eslint/no-var-requires */
 const free = require("../wikiware/free");
 const {site: SITE, gateway: GATEWAY} = require("../wikiware/settings");
@@ -264,6 +265,7 @@ export async function askCouncil(o: Asked): Promise<"answered" | "cancelled"> {
 
   const given: Grades = kept.length > 1 ? gradesIn(events) : new Map();
   await record.finish(given);
+  if (kept.length > 1) await noteGraded(o.conversationId, o.promptId);
   logger.info("freeCouncil: answers and grades are in", {
     conversationId: o.conversationId, answers: kept.length, graders: given.size, status: turn.status, ms: Date.now() - began,
   });
